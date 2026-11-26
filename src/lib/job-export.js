@@ -5,6 +5,7 @@ const { normalizeTitle } = require("./job-titles");
 const { matchTitle } = require("./title-match");
 const { bucketPriority, getTitleReview } = require("./title-review");
 const { addWriterFitFields, getWriterFitSummaryRows } = require("./writer-fit-score");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 
 const jobHeaders = [
   "Source",
@@ -610,7 +611,10 @@ function buildJobExportArtifacts(rawJobRows, fetchLogRows, titleRecords, generat
     if (errors.length) throw new Error(`Employment contract: ${errors.join("; ")}`);
     return normalized;
   });
-  const jobRows = addWriterFitFields(addExportValidationFields(addDedupeFields(employmentRows)));
+  const dedupeRows = addDedupeFields(employmentRows);
+  // Older records can use the original display string as a dedupe fallback.
+  for (const row of dedupeRows) row.Company = resolveCompanyDisplayName(row);
+  const jobRows = addWriterFitFields(addExportValidationFields(dedupeRows));
   const titleDiagnosticsRows = createTitleDiagnostics(jobRows, titleRecords);
   const unmatchedTitleRows = createUnmatchedTitleRows(titleDiagnosticsRows);
   const bucketSummaryRows = createBucketSummaryRows(jobRows);

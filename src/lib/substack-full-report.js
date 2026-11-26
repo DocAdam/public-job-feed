@@ -1,4 +1,5 @@
 const { normalizeCompanyKey } = require("./company-key");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 const { plainDescription, sheetUrl } = require("./daily-jobs-review");
 const { jobKey } = require("./us-remote-daily-report");
 const { normalizeTitle } = require("./job-titles");
@@ -63,6 +64,8 @@ function companyCandidate(description) {
 
 function displayCompanyName(row) {
   const fallback = cleanText(row.PreferredCompanyName || row.Company);
+  const reviewedName = resolveCompanyDisplayName({ ...row, Company: fallback });
+  if (reviewedName !== fallback) return reviewedName;
   const candidate = companyCandidate(row.Description);
   if (!candidate) return fallback;
   const fallbackKey = normalizeCompanyKey(fallback);

@@ -1,5 +1,6 @@
 const { selectDedupedRows } = require("./dedupe-select");
 const { normalizeTitle } = require("./job-titles");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 
 const schemaVersion = 1;
 
@@ -92,7 +93,7 @@ function toConsumerJob(row) {
     sourceId: `public-job-feed:${clean(row.ATS)}:${clean(row.CatalogSlug || row.CompanyKey)}`.toLowerCase(),
     source: "Public Job Feed",
     ats: clean(row.ATS).toLowerCase(),
-    company: clean(row.Company),
+    company: resolveCompanyDisplayName(row),
     title: clean(row.Title),
     location: clean(row.Location),
     description: clean(row.Description),

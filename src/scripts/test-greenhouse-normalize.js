@@ -1,8 +1,13 @@
 const fs = require("fs/promises");
 const path = require("path");
+const assert = require("node:assert/strict");
 const { ensureDir, fromRoot, writeJsonFile } = require("../lib/files");
-const { normalizeGreenhouseJob, normalizeLeverJob } = require("../lib/jobs-normalize");
+const { normalizeAshbyJob, normalizeGreenhouseJob, normalizeLeverJob, normalizeWorkdayJob } = require("../lib/jobs-normalize");
 const { buildSimplePublicRow } = require("../lib/simple-public-export");
+const { buildJobExportArtifacts } = require("../lib/job-export");
+const { getCompanyTitleLocationKey } = require("../lib/job-dedupe");
+const { toConsumerJob } = require("../lib/job-finder-consumer");
+const { displayCompanyName } = require("../lib/substack-full-report");
 const onsiteNegationFixture = require("./fixtures/greenhouse-onsite-negation.json");
 
 const reportIndex = process.argv.indexOf("--report-dir");
@@ -421,7 +426,60 @@ function buildMarkdown(result) {
   ].join("\n");
 }
 
+function testCompanyNames() {
+  const source = { ...fixtures[0].job, company_name: "Northstar Docs" };
+  const board = { ...context, company: "Northstardocscareers", companyKey: "northstardocscareers", catalogSlug: "northstardocscareers" };
+  const normalized = normalizeGreenhouseJob(source, board, []);
+  assert.equal(normalized.Company, "Northstar Docs");
+  assert.equal(normalized.CompanyKey, board.companyKey);
+  assert.equal(normalized.CatalogSlug, board.catalogSlug);
+  assert.equal(normalized.URL, source.absolute_url);
+  assert.equal(normalizeGreenhouseJob({ ...source, company_name: "A Different Employer" }, board, []).Company, board.company);
+  assert.equal(normalizeGreenhouseJob(source, { ...board, company: "Approved Display" }, []).Company, "Approved Display");
+
+  const fueledSource = require("./fixtures/employment-type/04-greenhouse-selected-source.json");
+  const fueled = normalizeGreenhouseJob(fueledSource, { ...board, company: "Fueledcareers", catalogSlug: "fueledcareers" }, []);
+  assert.equal(fueled.Company, fueledSource.company_name);
+  const ashbySource = require("./fixtures/ashby-workplace/1password-staff-content-developer.json");
+  const onePassword = normalizeAshbyJob(ashbySource, { ...context, company: "1password", catalogSlug: "1password" }, []);
+  assert.equal(onePassword.Company, "1Password");
+
+  const saved = { ...normalized, Company: "Codeandtheory", CompanyKey: "codeandtheory", CatalogSlug: "codeandtheory" };
+  const { publicFeedRows: [detail] } = buildJobExportArtifacts([saved], [], [], reportRunDate);
+  assert.equal(detail.Company, "Code and Theory");
+  assert.equal(detail.CompanyKey, saved.CompanyKey);
+  const savedWithoutCompanyKey = { ...saved, Company: "Fueledcareers", CompanyKey: "", CatalogSlug: "fueledcareers" };
+  const { publicFeedRows: [olderDetail] } = buildJobExportArtifacts([savedWithoutCompanyKey], [], [], reportRunDate);
+  assert.equal(olderDetail.Company, "Fueled");
+  assert.equal(olderDetail.CompanyTitleLocationKey, getCompanyTitleLocationKey(savedWithoutCompanyKey));
+  assert.equal(buildSimplePublicRow(saved, reportRunDate).Company, "Code and Theory");
+  assert.equal(toConsumerJob(saved).company, "Code and Theory");
+  assert.equal(toConsumerJob(saved).sourceId, "public-job-feed:greenhouse:codeandtheory");
+  assert.equal(displayCompanyName(saved), "Code and Theory");
+  const gitLabPosting = { ...saved, Company: "Gitlabcrm", CompanyKey: "gitlabcrm", CatalogSlug: "gitlabcrm",
+    URL: "https://job-boards.greenhouse.io/gitlabcrm/jobs/8099105002" };
+  assert.equal(buildSimplePublicRow(gitLabPosting, reportRunDate).Company, "GitLab");
+  assert.equal(toConsumerJob(gitLabPosting).sourceId, "public-job-feed:greenhouse:gitlabcrm");
+  const feldBoard = { ...context, company: "Feldinc", companyKey: "feldinc", catalogSlug: "feldinc" };
+  const feld = normalizeLeverJob({
+    id: "2b53eb78-f78e-408f-977f-7d67621a4595",
+    text: "Multimedia Content Manager",
+    hostedUrl: "https://jobs.lever.co/feldinc/2b53eb78-f78e-408f-977f-7d67621a4595",
+  }, feldBoard, []);
+  assert.equal(feld.Company, "Feld Entertainment");
+  assert.equal(feld.CompanyKey, "feldinc");
+
+  const workdayBoard = { ...board, company: "Northstardocs", companyKey: "northstardocs", catalogSlug: "northstardocs|wd2|Careers" };
+  const workdayPosting = { title: "Technical Writer", hiringOrganization: { name: "Northstar Docs" } };
+  assert.equal(normalizeWorkdayJob(workdayPosting, workdayBoard, []).Company, "Northstar Docs");
+  assert.equal(normalizeWorkdayJob({ ...workdayPosting, hiringOrganization: { name: "Another Employer" } }, workdayBoard, []).Company, "Northstardocs");
+  assert.equal(buildSimplePublicRow({ ...saved, ATS: "lever" }, reportRunDate).Company, "Codeandtheory");
+  assert.equal(buildSimplePublicRow({ ...saved, Company: "Rubrik", CatalogSlug: "rubrik" }, reportRunDate).Company, "Rubrik");
+  console.log("PASS: company display names use ATS evidence and preserve posting identity");
+}
+
 async function main() {
+  testCompanyNames();
   await ensureDir(reportsDir);
 
   const result = {

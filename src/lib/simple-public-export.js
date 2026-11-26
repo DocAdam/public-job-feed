@@ -2,6 +2,7 @@ const { displayEmploymentType } = require("./employment-type");
 const { categorizeTitle } = require("./title-category");
 const { getPublicJobUrl } = require("./public-job-url-overrides");
 const { readWorkArrangement } = require("./work-arrangement");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 
 const SIMPLE_PUBLIC_HEADERS = [
   "Title",
@@ -187,7 +188,7 @@ function buildHyperlinkFormula(url) {
 function buildSimplePublicRow(row, reportRunDate) {
   return {
     Title: row.Title || "",
-    Company: row.Company || "",
+    Company: resolveCompanyDisplayName(row),
     Location: row.Location || "",
     "Apply Link": getPublicJobUrl(row),
     "Additional Apply Links": "",

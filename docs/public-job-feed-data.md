@@ -62,6 +62,12 @@ Keep these fields when exporting or troubleshooting a record. They make it
 possible to trace a listing back to the public board and diagnose a changed
 connection without guessing.
 
+`Company` is the display name. The feed can replace a board slug with a
+reviewed board name. It can also use Greenhouse `company_name` or an existing
+`hiringOrganization.name` when the name matches the board. The `ATS` and
+`CatalogSlug` select reviewed names for older records. `CompanyKey` and
+`CatalogSlug` identify the company and board.
+
 ### Employer-supplied job content
 
 The shared record carries the job fields most often supplied by an employer's
