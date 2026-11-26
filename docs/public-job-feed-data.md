@@ -126,6 +126,11 @@ The batch and streaming US-remote slices and daily reports use the same
 eligibility rule. An older stored eligibility flag remains in the record.
 Current membership uses the posting location, retained structured address
 evidence, or an explicit work location in the posting title or description.
+The parser restores HTML block boundaries in entity-encoded descriptions
+before it reads location labels. Combined regions keep the named regions and
+their scope. A time-zone qualifier supplies a country only when the posting
+explicitly states where the applicants can work. Compact country-first labels
+such as `USA National Remote` and `USA IL Remote` keep their stated precision.
 Salary, company descriptions, and general work-authorization statements
 cannot establish location eligibility. Version 2 location metadata retains
 the title and description clauses used for the decision.

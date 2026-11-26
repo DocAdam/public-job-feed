@@ -19,12 +19,21 @@
   "macroRegions": {
     "AMER": {"name": "Americas", "region": "Americas", "aliases": ["AMER", "Americas", "The Americas"], "includesUS": true},
     "NAMER": {"name": "North America", "region": "Americas", "aliases": ["NAMER", "North America"], "includesUS": true},
+    "CAMER": {"name": "Central America", "region": "Americas", "aliases": ["Central America"], "includesUS": false},
+    "SAMER": {"name": "South America", "region": "Americas", "aliases": ["South America"], "includesUS": false},
     "LATAM": {"name": "Latin America", "region": "Americas", "aliases": ["LATAM", "Latin America"], "includesUS": false},
     "EMEA": {"name": "EMEA", "region": "Multiple regions", "aliases": ["EMEA", "Europe Middle East and Africa"], "includesUS": false},
     "EUROPE": {"name": "Europe / EU", "region": "Europe", "aliases": ["Europe", "EU", "European Union"], "includesUS": false},
     "APAC": {"name": "APAC", "region": "Asia and Oceania", "aliases": ["APAC", "Asia Pacific", "Asia-Pacific"], "includesUS": false},
     "AFRICA": {"name": "Africa", "region": "Africa and Middle East", "aliases": ["Africa"], "includesUS": false},
     "MIDEAST": {"name": "Middle East", "region": "Africa and Middle East", "aliases": ["Middle East"], "includesUS": false}
+  },
+  "macroRegionCombinations": {
+    "Central or South America": ["CAMER", "SAMER"],
+    "Central and South America": ["CAMER", "SAMER"],
+    "Central & South America": ["CAMER", "SAMER"],
+    "North and South America": ["NAMER", "SAMER"],
+    "North & South America": ["NAMER", "SAMER"]
   },
   "global": ["worldwide", "global", "international", "anywhere", "anywhere in the world"]
 }

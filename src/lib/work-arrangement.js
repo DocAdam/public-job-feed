@@ -206,6 +206,8 @@ const macroRegions = locationAliases.macroRegions;
 const macroLookup = new Map(Object.entries(macroRegions).flatMap(([code, region]) =>
   region.aliases.map((alias) => [geographyKey(alias), code])
 ));
+const macroCombinationLookup = new Map(Object.entries(locationAliases.macroRegionCombinations)
+  .map(([label, codes]) => [geographyKey(label), codes]));
 const globalLookup = new Set(locationAliases.global.map(geographyKey));
 const arrangementLookup = new Map(Object.entries(arrangementAliases).flatMap(([arrangement, aliases]) =>
   aliases.map((alias) => [normalizeText(alias), arrangement])
@@ -271,7 +273,19 @@ function resolveLocationClause(clause) {
   const encoded = geographyText.match(/^([A-Z]{2,3})-([A-Z0-9]{1,3})-(.+)$/);
   const encodedCountry = encoded && findCountry(encoded[1]);
   const encodedSubdivision = encodedCountry && subdivisionLookup.get(geographyKey(encodedCountry + "-" + encoded[2]));
-  const textParts = geographyText.split(/[,()]+/).flatMap((part) => {
+  const textParts = geographyText.split(/[,()]+/).flatMap((text) => {
+    const part = text.replace(/^\s*open to (?:all )?(?:applicants|candidates) (?:(?:located|based|anywhere) )?in\s+(?:the\s+)?/i, "");
+    // A country qualifies a time-zone restriction only if the location is explicit.
+    const timeZoneCountry = part.trim().match(/\btime zones? located within (?:the )?(.+)$/i)?.[1];
+    if (timeZoneCountry && findCountry(timeZoneCountry)) return [timeZoneCountry];
+    const qualifiedCountry = arrangements.includes("Remote") && part.trim().match(/^(.+?)\s+(national|nationwide|[a-z]{2,3})$/i);
+    const code = qualifiedCountry && findCountry(qualifiedCountry[1]);
+    if (code) {
+      const [, label, qualifier] = qualifiedCountry;
+      if (/^nation(?:al|wide)$/i.test(qualifier)) return [label];
+      const subdivision = /^[A-Z]{2,3}$/.test(qualifier) && subdivisionLookup.get(geographyKey(code + "-" + qualifier));
+      if (subdivision) return [label, subdivision];
+    }
     const pieces = part.split(/\s+-\s+/).map(cleanText);
     if (pieces.length > 1 && pieces.some((piece) => findCountry(piece))) return pieces;
     const countries = part.split(/\s+(?:and|or)\s+/i).map((name) => cleanText(name).replace(/^the\s+/i, ""));
@@ -292,6 +306,7 @@ function resolveLocationClause(clause) {
     const key = geographyKey(part);
     if (globalLookup.has(key)) explicitGlobal = true;
     if (macroLookup.has(key)) macroRegionCodes.add(macroLookup.get(key));
+    for (const region of macroCombinationLookup.get(key) || []) macroRegionCodes.add(region);
     if (subdivisionLookup.has(key)) {
       explicitCountryCodes.add(subdivisionLookup.get(key).slice(0, 2));
     }
@@ -371,8 +386,13 @@ function locationEvidenceClauses(value) {
   // Keep a parenthesized list in an explicit candidate geography requirement.
   const list = text.match(/^one of (?:the|our)\s+(?:[\w-]+\s+){0,5}countries\s*\(/i);
   if (!list) {
-    const alternatives = text.split(/\s+or\s+/i).map((part) => part.replace(/^the\s+/i, ""));
-    return alternatives.flatMap(parseLocation);
+    return splitLocation(text).flatMap((rawText) => {
+      const clause = extractArrangement(rawText);
+      const label = clause.geographyText.split("(", 1)[0];
+      const alternatives = rawText.split(/\s+or\s+(?![^()]*\))/i);
+      if (alternatives.length === 1 || macroCombinationLookup.has(geographyKey(label))) return [resolveLocationClause(clause)];
+      return alternatives.map((part) => resolveLocationClause(extractArrangement(part.replace(/^the\s+/i, ""))));
+    });
   }
   let depth = 1;
   for (let i = list[0].length; i < text.length; i++) {
@@ -392,10 +412,14 @@ function getTitleClauses(value) {
 }
 
 function getDescriptionClauses(description) {
+  // Greenhouse can return HTML markup as entities. Recover block boundaries first.
   const text = cleanText(description)
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<\/?(?:p|div|li|br|h[1-6]|tr)\b[^>]*>/gi, "\n")
     .replace(/<[^>]*>/g, " ")
+    .replace(/&(?:amp;)+/gi, "&")
     .replace(/&nbsp;|&#160;/gi, " ")
     .replace(/\b(?:[a-z]\.){2,3}(?=\W|$)/gi, (value, index, input) => {
       const next = input.slice(index + value.length);

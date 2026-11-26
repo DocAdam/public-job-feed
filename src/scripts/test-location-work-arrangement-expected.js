@@ -393,6 +393,8 @@ function testDownstreamConsistency() {
     ["US work authorization", "Remote", "Writer", "Candidates must be authorized to work in the United States.", true, "unknown"],
     ["US clients", "Remote", "Writer (US)", "Experience with clients in the US is mandatory.", true, "unknown"],
     ["a body location label", "Remote", "Writer", "<p>About the company</p><p><strong>Location:</strong>&nbsp; Remote, USA</p>", "unknown", true],
+    ["an encoded location label separate from salary", "Remote", "Writer",
+      "&lt;p&gt;&lt;strong&gt;Location:&lt;/strong&gt; Remote (US)&lt;/p&gt;&lt;p&gt;Salary: market rate&lt;/p&gt;", "unknown", true],
     ["an explicit title label", "Remote", "Writer (Remote, US Based)", "", "unknown", true],
     ["a candidate location requirement", "Remote", "Writer", "Candidates must be based in the United States.", "unknown", true],
     ["an eligible US location label", "Remote - eligible US locations", "Writer", "", "unknown", true],
@@ -403,6 +405,11 @@ function testDownstreamConsistency() {
     ["a candidate requirement with nested qualifiers", "Remote", "Writer",
       "Candidates must be based in one of our talent hub countries (UK, Spain, USA (East Coast), Canada, Kenya and Ghana) or in one of our operating markets.", "unknown", true],
     ["a role location separate from salary text", "Remote", "Writer", "This role is remote within the U.S. Salary depends on experience.", "unknown", true],
+    ["explicit work locations qualified by US time zones", "Remote", "Senior Systems Engineer",
+      "<p>Location: Remote — United States Pacific, Mountain, and Central Time zones (Open to all applicants within Pacific, Mountain, or Central time zones located within the United States)</p>", "unknown", true],
+    ["US business hours without US work eligibility", "Remote", "Writer", "Location: Remote — work US business hours.", true, "unknown"],
+    ["a saved explicit country before a remote qualifier", "New York, US - Remote (East Coast), Toronto",
+      "Staff Product Manager, Sail Core", "", "unknown", true],
     ["Americas scope", "Remote", "Writer", "<p>Location: Remote – Americas</p>", true, "unknown"],
     ["an explicitly non-US role", "Remote", "Writer", "This role is available only in Canada.", true, false],
     ["conflicting title and posting location", "Remote", "Writer (Remote, US)", "This role is available only in Canada.", true, "unknown"],
@@ -488,6 +495,37 @@ function testSavedATSExamples() {
     const row = normalize(raw, context, []);
     check("Saved " + ats + " example", [row.Location, row.WorkArrangement, row.LocationMetadata.countryCodes],
       [location, arrangement, countries]);
+  }
+  const fueled = normalizeGreenhouseJob(json("04-greenhouse-selected-source.json"), context, []);
+  check("Saved Greenhouse encoded location label resolves Americas without inferring US eligibility", [
+    fueled.Location, fueled.RawLocation, fueled.LocationMetadata.scope,
+    fueled.LocationMetadata.macroRegionCodes, fueled.USRemoteEligible, isInternationalRemote(fueled),
+  ], ["Remote", "Remote", "macro_region", ["AMER"], "unknown", true]);
+  // Fueled Greenhouse posts 5424791008 and 5173502008 in the November 26 batch.
+  const regionalLabels = [
+    ["Remote – Central or South America (Open to applicants anywhere in Central or South America)",
+      ["CAMER", "SAMER"], false],
+    ["Remote — Americas Team (Open to applicants located in North &amp;amp; South America, with the ability to primarily work within US business hours/time zones)",
+      ["NAMER", "SAMER"], "unknown"],
+  ];
+  for (const [locationLabel, regions, usEligible] of regionalLabels) {
+    const row = normalizeGreenhouseJob({ ...json("04-greenhouse-selected-source.json"),
+      content: "&lt;p&gt;Location: " + locationLabel + "&lt;/p&gt;" }, context, []);
+    check("Greenhouse keeps the stated regions in " + locationLabel, [
+      row.Location, row.LocationMetadata.scope, row.LocationMetadata.macroRegionCodes,
+      row.LocationMetadata.countryCodes, row.USRemoteEligible, isInternationalRemote(row),
+    ], ["Remote", "macro_region", regions, [], usEligible, true]);
+  }
+  // ERPA Workday location labels in the November 26 batch, including R970 and R1088.
+  for (const [locationsText, scope, subdivisions] of [
+    ["USA National Remote", "country", []],
+    ["USA IL Remote", "subdivision", ["US-IL"]],
+  ]) {
+    const row = normalizeWorkdayJob({ title: "Technical Writer", locationsText }, context, []);
+    check("Workday resolves " + locationsText, [
+      row.Location, row.RawLocation, row.WorkArrangement, row.USRemoteEligible,
+      row.LocationMetadata.scope, row.LocationMetadata.subdivisionCodes,
+    ], [locationsText, locationsText, "Remote", true, scope, subdivisions]);
   }
   const lever = normalizeLeverJob({
     ...json("07-lever-selected-source.json"),
