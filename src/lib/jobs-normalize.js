@@ -147,6 +147,7 @@ function normalizeGenericAtsJob(job, context, titleRecords, fields) {
   const workArrangement = detectWorkArrangement(baseJob, {
     workplaceType: fields.workplaceType,
     sourceLocations: fields.sourceLocations,
+    locationDescription: fields.description,
   }, { ats: context.ats });
   const salaryDetection = detectSalary(baseJob);
 
@@ -209,6 +210,7 @@ function normalizeAshbyJob(job, context, titleRecords) {
   const workArrangement = detectWorkArrangement(baseJob, {
     workplaceType: job.workplaceType,
     isRemote: job.isRemote,
+    locationDescription: job.descriptionHtml || job.description,
     sourceLocations: { location: job.location, secondaryLocations: Array.isArray(job.secondaryLocations)
       ? job.secondaryLocations.map(entry => typeof entry === "string" ? entry : entry?.location ?? entry?.name ?? null)
       : undefined },
@@ -307,7 +309,10 @@ function normalizeGreenhouseJob(job, context, titleRecords) {
     Description: description,
     Salary: "",
   };
-  const workArrangement = detectWorkArrangement(baseJob, { sourceLocations: { location: job.location } }, { ats: "greenhouse" });
+  const workArrangement = detectWorkArrangement(baseJob, {
+    sourceLocations: { location: job.location },
+    locationDescription: job.content || job.description,
+  }, { ats: "greenhouse" });
   const salaryDetection = detectSalary(baseJob);
 
   return {
@@ -404,6 +409,7 @@ function normalizeLeverJob(job, context, titleRecords) {
   };
   const workArrangement = detectWorkArrangement(baseJob, {
     workplaceType: job.workplaceType,
+    locationDescription: job.description || job.descriptionPlain,
     addressCountries: job.country,
     additionalLocations: job.categories?.allLocations,
     sourceLocations: { location: job.categories?.location, allLocations: job.categories?.allLocations },

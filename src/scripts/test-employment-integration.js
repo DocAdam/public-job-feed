@@ -104,7 +104,7 @@ async function main() {
         const newRows = historyRows.filter(r => r.snapshot_id === "20261024-1200");
         assert.equal(newRows.length, 18); assert.ok(newRows.every(r => Array.isArray(JSON.parse(r.employment_type_evidence))));
         assert.ok(historyRows.filter(r => r.snapshot_id === "20261023-1200").every(r => r.location_metadata === null));
-        assert.ok(newRows.every(r => JSON.parse(r.location_metadata).version === 1));
+        assert.ok(newRows.every(r => JSON.parse(r.location_metadata).version === 2));
       } finally { connection.closeSync(); instance.closeSync(); }
       if (kind === "v2") {
         const previous = await DuckDBInstance.create(database), writer = await previous.connect();

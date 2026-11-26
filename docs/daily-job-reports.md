@@ -11,7 +11,9 @@ timestamped Google Sheets packages:
 
 Both reports use the linked detailed records when they are available. For
 older packages with only the simple CSV, they apply the shared location rules
-to the saved display fields.
+to separate saved rows. A combined display needs a qualifying linked posting.
+The US report keeps historical eligibility flags as evidence and uses
+posting-specific location information to decide current membership.
 
 A multi-region job, such as `US / Canada`, can be in both reports. A generic
 `Remote` location is not enough for either report because the eligible

@@ -22,7 +22,7 @@ function metricFlags(row) {
     writerFitB: Number(row.WriterFitTier === "B"),
     writerFitC: Number(row.WriterFitTier === "C"),
     remote: Number(row.RemoteStatus === "Remote"),
-    usRemoteEligible: Number(isTrue(row.USRemoteEligible)),
+    usRemoteEligible: Number(isUsRemote(row)),
     salaryDetected: Number(isTrue(row.SalaryDetected)),
     review: Number(row.ExportQualityFlag === "REVIEW"),
     duplicate: Number(isTrue(row.PossibleDuplicate) || isTrue(row.CrossATSDuplicate)),
@@ -41,8 +41,10 @@ function getRawSliceNames(row, writeFullSlices) {
     names.push("firehose");
     if (isWriterFocus(row)) names.push("writer-focus");
     if (isStrongMatch(row)) names.push("strong-matches");
-    if (isUsRemote(row)) names.push("remote-us-likely");
-    if (isUsRemote(row) && isWriterFocus(row)) names.push("remote-writer-focus");
+    if (isUsRemote(row)) {
+      names.push("remote-us-likely");
+      if (isWriterFocus(row)) names.push("remote-writer-focus");
+    }
     if (isTrue(row.SalaryDetected)) names.push("salary-detected");
     if (row.ExportQualityFlag === "REVIEW" || isTrue(row.PossibleDuplicate) || isTrue(row.CrossATSDuplicate)) {
       names.push("review-needed");

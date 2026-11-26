@@ -123,10 +123,18 @@ positive US eligibility. A disagreement between explicit address countries
 and posting countries leaves remote eligibility unknown.
 
 The batch and streaming US-remote slices and daily reports use the same
-eligibility rule. The reports use linked detailed rows when available,
-including separate application links in grouped Sheet rows. When only older
-display fields are available, the reports use the shared parser on those
-fields. The 16-column Sheet and Job Finder JSON keep their existing fields.
+eligibility rule. An older stored eligibility flag remains in the record.
+Current membership uses the posting location, retained structured address
+evidence, or an explicit work location in the posting title or description.
+Salary, company descriptions, and general work-authorization statements
+cannot establish location eligibility. Version 2 location metadata retains
+the title and description clauses used for the decision.
+
+Reports use linked detailed rows when available, including separate apply
+links in grouped Sheet rows. A grouped display with no linked evidence
+cannot establish the eligibility of an individual posting. For separate rows
+in an older simple CSV, the parser uses the saved display fields. The
+16-column Sheet and Job Finder JSON keep their existing fields.
 DuckDB history v2 layout 3 can read old and new detailed headers. Its next
 history update can recalculate derived metrics from saved rows.
 

@@ -12,7 +12,7 @@ const {
 const { publicFeedHeaders } = require("../lib/job-export");
 const { buildSimplePublicRow } = require("../lib/simple-public-export");
 const { filterConfirmedUsRemote } = require("../lib/us-remote-daily-report");
-const { detectWorkArrangement, locationPlaces } = require("../lib/work-arrangement");
+const { detectWorkArrangement, isInternationalRemote, locationPlaces, readUsRemoteEligibility } = require("../lib/work-arrangement");
 const { getSlices } = require("./export-public-slices");
 const { getRawSliceNames } = require("../adapters/exports/streaming-slice-definitions");
 const { toConsumerJob } = require("../lib/job-finder-consumer");
@@ -358,23 +358,80 @@ function testDownstreamConsistency() {
     toConsumerJob(greenhouseBareUs).usRemoteEligible,
   ], ["Remote", true]);
 
-  const disputed = { ...greenhouseBareUs, USRemoteEligible: "unknown" };
+  const disputed = normalizeAshbyJob({
+    id: "disputed",
+    title: "Technical Writer",
+    location: "Remote (US)",
+    workplaceType: "Remote",
+    address: { postalAddress: { addressCountry: "Canada" } },
+    jobUrl: greenhouseBareUs.URL,
+  }, context, []);
   const detail = parseCsvRecords(rowsToCsv(publicFeedHeaders, [disputed])).rows[0];
-  check("A saved unknown US eligibility remains unknown in both consumers", [
+  check("Conflicting address and location evidence remains unknown in both consumers", [
     remoteSlice([detail]).length,
     filterConfirmedUsRemote([simpleRow], [detail]).length,
   ], [0, 0]);
   check("Detailed CSV keeps structured metadata with the existing display", [
     detail.Location, JSON.parse(detail.LocationMetadata).countryCodes,
-  ], ["Remote (US)", ["US"]]);
+  ], ["Remote (US)", ["CA", "US"]]);
 
-  const canadianRemote = { ...greenhouseBareUs, Location: "Remote, Canada", URL: "https://example.test/ca", USRemoteEligible: false };
-  const usaOnsite = { ...greenhouseBareUs, Location: "Boston, MA, US", URL: "https://example.test/us", WorkArrangement: "Onsite", RemoteStatus: "Onsite", USRemoteEligible: false };
+  const canadianRemote = { ...greenhouseBareUs, Location: "Remote, Canada", URL: "https://example.test/ca", USRemoteEligible: false, LocationMetadata: undefined };
+  const usaOnsite = { ...greenhouseBareUs, Location: "Boston, MA, US", URL: "https://example.test/us", WorkArrangement: "Onsite", RemoteStatus: "Onsite", USRemoteEligible: false, LocationMetadata: undefined };
   const grouped = { ...buildSimplePublicRow(canadianRemote, context.fetchedAt), Location: "Multiple locations (2 postings): Remote, Canada; Boston, MA, US", "Additional Apply Links": usaOnsite.URL };
   check("A grouped sheet row cannot borrow US eligibility from its onsite variant",
     filterConfirmedUsRemote([grouped], [canadianRemote, usaOnsite]).length, 0);
   check("A grouped row can match an eligible separate application link",
     filterConfirmedUsRemote([{ ...grouped, "Additional Apply Links": greenhouseBareUs.URL }], [canadianRemote, greenhouseBareUs]).length, 1);
+  check("A combined display cannot confirm US eligibility when variants are unavailable",
+    filterConfirmedUsRemote([grouped]).length, 0);
+
+  const cases = [
+    ["US display with stale unknown", "Remote (US)", "Writer", "", "unknown", true],
+    ["US state without remote eligibility", "Westminster, CO", "Writer - Remote", "", true, "unknown"],
+    ["a US salary", "Remote", "Writer", "This salary range is based off of market pay in the United States.", true, "unknown"],
+    ["a US headquarters", "Remote", "Writer", "We are headquartered in the United States.", true, "unknown"],
+    ["US work authorization", "Remote", "Writer", "Candidates must be authorized to work in the United States.", true, "unknown"],
+    ["US clients", "Remote", "Writer (US)", "Experience with clients in the US is mandatory.", true, "unknown"],
+    ["a body location label", "Remote", "Writer", "<p>About the company</p><p><strong>Location:</strong>&nbsp; Remote, USA</p>", "unknown", true],
+    ["an explicit title label", "Remote", "Writer (Remote, US Based)", "", "unknown", true],
+    ["a candidate location requirement", "Remote", "Writer", "Candidates must be based in the United States.", "unknown", true],
+    ["an eligible US location label", "Remote - eligible US locations", "Writer", "", "unknown", true],
+    ["a US alternative in an explicit location field", "Westminster, CO", "Writer (Remote)",
+      "<p>Location: Remote within USA or Westminster, CO</p><p>Salary: market rate</p>", "unknown", true],
+    ["a location exclusion", "Remote", "Writer", "Location: Remote, not available in Canada or the US.", true, "unknown"],
+    ["an exclusion in the display location", "Remote - excluding Canada, United States", "Writer", "", true, "unknown"],
+    ["a candidate requirement with nested qualifiers", "Remote", "Writer",
+      "Candidates must be based in one of our talent hub countries (UK, Spain, USA (East Coast), Canada, Kenya and Ghana) or in one of our operating markets.", "unknown", true],
+    ["a role location separate from salary text", "Remote", "Writer", "This role is remote within the U.S. Salary depends on experience.", "unknown", true],
+    ["Americas scope", "Remote", "Writer", "<p>Location: Remote – Americas</p>", true, "unknown"],
+    ["an explicitly non-US role", "Remote", "Writer", "This role is available only in Canada.", true, false],
+    ["conflicting title and posting location", "Remote", "Writer (Remote, US)", "This role is available only in Canada.", true, "unknown"],
+  ];
+  for (const [label, Location, Title, Description, USRemoteEligible, effective] of cases) {
+    const row = Object.freeze({ ...greenhouseBareUs, Location, RawLocation: Location, Title, Description, USRemoteEligible, LocationMetadata: undefined });
+    const sheet = buildSimplePublicRow(row, context.fetchedAt);
+    const expectedMember = Number(effective === true);
+    check("Legacy replay checks " + label, [
+      detectWorkArrangement(row).USRemoteEligible,
+      readUsRemoteEligibility(row),
+      remoteSlice([row]).length,
+      Number(getRawSliceNames(row, true).includes("remote-us-likely")),
+      filterConfirmedUsRemote([sheet], [row]).length,
+      row.USRemoteEligible,
+    ], [effective, effective, expectedMember, expectedMember, expectedMember, USRemoteEligible]);
+  }
+  const olderMetadata = { ...disputed, LocationMetadata: { ...disputed.LocationMetadata, version: 1 } };
+  check("Prior metadata retains the original address for conflict checks", readUsRemoteEligibility(olderMetadata), "unknown");
+  check("US subdivisions do not enter the international report",
+    ["Georgia, United States", "Westminster, CO"].map(Location => isInternationalRemote({ Location, RemoteStatus: "Remote" })), [false, false]);
+  const denied = { ...greenhouseBareUs, Location: "Bangkok", RawLocation: "Bangkok", ATS: "greenhouse",
+    Description: "Location: Bangkok or Tokyo based. Remote or other locations aren't possible for this position.",
+    LocationMetadata: undefined };
+  check("An explicit role-specific remote denial prevents promotion of a legacy record", [
+    detectWorkArrangement(denied).RemoteStatus,
+    readUsRemoteEligibility(denied),
+    isInternationalRemote(denied),
+  ], ["Unknown", "unknown", false]);
 }
 
 function testGeography() {
@@ -391,6 +448,13 @@ function testGeography() {
     ["London, UK", "Onsite", false, "city", ["GB"], []],
     ["Austin, TX; Toronto, ON | London, UK / New York, NY", "Onsite", false, "multi_location", ["US", "CA", "GB"], []],
     ["Paris, TX", "Onsite", false, "subdivision", ["US"], []],
+    ["Georgia, United States", "Onsite", false, "subdivision", ["US"], []],
+    ["Westminster, CO", "Onsite", false, "subdivision", ["US"], []],
+    ["Poland - Warsaw", "Unknown", "unknown", "country", ["PL"], []],
+    ["Germany - Berlin", "Onsite", false, "city", ["DE"], []],
+    ["Spain - Barcelona", "Unknown", "unknown", "country", ["ES"], []],
+    ["United Kingdom - London", "Onsite", false, "city", ["GB"], []],
+    ["Canada - Remote BC", "Remote", false, "subdivision", ["CA"], []],
     ["USA-NY-New York", "Onsite", false, "city", ["US"], []],
   ];
   for (const [Location, arrangement, eligible, scope, countryCodes, macroRegionCodes] of cases) {

@@ -108,7 +108,7 @@ function buildMarkdown({ generatedAt, currentSnapshot, previousSnapshot, compari
     "",
     "## Filter",
     "",
-    "Includes Remote postings with positive US eligibility. The report uses eligibility from linked detailed rows when available. For older packages, it uses the shared location rules on the saved display fields.",
+    "Includes Remote postings with positive US eligibility from posting-specific geography. The report checks linked detailed records when available. An older US eligibility flag alone does not qualify a posting.",
     "",
     "## Summary",
     "",

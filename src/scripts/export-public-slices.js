@@ -189,7 +189,7 @@ function createSummaryRow(sliceName, rows, generatedAt) {
     WriterFitBCount: rows.filter((row) => row.WriterFitTier === "B").length,
     WriterFitCCount: rows.filter((row) => row.WriterFitTier === "C").length,
     RemoteCount: rows.filter((row) => row.RemoteStatus === "Remote").length,
-    USRemoteEligibleTrueCount: rows.filter((row) => isTrue(row.USRemoteEligible)).length,
+    USRemoteEligibleTrueCount: rows.filter(isUsRemote).length,
     SalaryDetectedCount: rows.filter((row) => isTrue(row.SalaryDetected)).length,
     ReviewCount: rows.filter((row) => row.ExportQualityFlag === "REVIEW").length,
     DuplicateCount: rows.filter((row) => isTrue(row.PossibleDuplicate) || isTrue(row.CrossATSDuplicate)).length,
