@@ -90,7 +90,27 @@ function detectSalary(job) {
   };
 }
 
+function getStatedSalaryUnits(job) {
+  const range = visibleText(job.SalaryText);
+  if (!range) return {};
+  const text = [job.Salary, job.Description].map(visibleText).filter(Boolean).join(" ");
+  const index = text.indexOf(range);
+  if (index < 0 || text.indexOf(range, index + range.length) >= 0) return {};
+  const before = text.slice(Math.max(0, index - 60), index);
+  const after = text.slice(index + range.length, index + range.length + 60);
+  const Currency = before.match(/\b(USD|CAD|AUD|NZD|SGD|HKD)\s*$/)?.[1];
+  const hourly = /\b(?:hourly|per hour)\s+(?:range|rate)\s*:\s*$/i.test(before) || /^\s*(?:\/\s*)?(?:hourly|per hour|an hour)\b/i.test(after);
+  const annual = /\bannual\s+(?:range|salary)\s*:\s*$/i.test(before) || /^\s*(?:\/\s*)?(?:annually|annual|per year|a year)\b/i.test(after);
+  const Period = hourly === annual ? undefined : hourly ? "hourly" : "annual";
+  return {
+    ...(Currency ? { Currency } : {}),
+    ...(Period ? { Period } : {}),
+    ...((Currency || Period) ? { Evidence: `${before}${range}${after}`.trim() } : {}),
+  };
+}
+
 module.exports = {
   detectSalary,
+  getStatedSalaryUnits,
   visibleText,
 };

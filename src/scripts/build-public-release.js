@@ -191,7 +191,7 @@ function getDataDictionaryRows(headers) {
     DuplicateReason: "Reason a row was flagged as a possible duplicate.",
     JobKey: "Primary job key, preferring ATS and raw job id.",
     CompanyTitleLocationKey: "Fallback duplicate key based on company, title, and location.",
-    CanonicalURLKey: "Job URL normalized without query string or fragment.",
+    CanonicalURLKey: "Job URL normalized with identity-bearing query values and without tracking parameters or fragments.",
     DuplicateGroupKey: "Duplicate grouping key used by dedupe diagnostics.",
     TitleReviewBucket: "Excel-review title bucket, not final scoring.",
     TitleReviewPriority: "Numeric title review priority; lower is stronger.",

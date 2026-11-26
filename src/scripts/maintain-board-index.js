@@ -145,6 +145,7 @@ async function fetchAtsGroup(ats, records, entryByKey, options) {
   const generatedAt = new Date().toISOString();
   const artifacts = buildJobExportArtifacts(result.jobRows, result.fetchLogRows, options.titleRecords, generatedAt);
   artifacts.fetchLogRows = result.fetchLogRows;
+  artifacts.ingestionEvidence = result.ingestionEvidence;
   artifacts.summary.ATS = ats;
   artifacts.summary.Priority = "MAINTENANCE";
   artifacts.summary.Offset = "";

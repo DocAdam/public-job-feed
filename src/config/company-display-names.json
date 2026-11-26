@@ -1,80 +1,470 @@
 {
-  "ashby:1password": "1Password",
-  "ashby:deepl": "DeepL",
-  "ashby:higgsfieldai": "Higgsfield AI",
-  "ashby:jellyfishcareers": "Jellyfish",
-  "ashby:lancedb": "LanceDB",
-  "ashby:livekit": "LiveKit",
-  "ashby:openai": "OpenAI",
-  "ashby:scalemath": "ScaleMath",
-  "ashby:searchapi": "SearchApi",
-  "ashby:skelar": "SKELAR",
-  "ashby:tensorwave": "TensorWave",
-  "greenhouse:10alabs": "10a Labs",
-  "greenhouse:accenturefederalservices": "Accenture Federal Services",
-  "greenhouse:allencontrolsystems": "Allen Control Systems",
-  "greenhouse:alphasense": "AlphaSense",
-  "greenhouse:altentechnologyusa": "ALTEN Technology USA",
-  "greenhouse:andurilindustries": "Anduril Industries",
-  "greenhouse:arizeai": "Arize AI",
-  "greenhouse:avepoint": "AvePoint",
-  "greenhouse:blackforestlabs": "Black Forest Labs",
-  "greenhouse:buzzfeed": "BuzzFeed",
-  "greenhouse:caseguard": "CaseGuard",
-  "greenhouse:casetify": "CASETiFY",
-  "greenhouse:cfoinsights": "CFO Insights",
-  "greenhouse:chargepoint": "ChargePoint",
-  "greenhouse:codeandtheory": "Code and Theory",
-  "greenhouse:coreone": "Core One",
-  "greenhouse:decimainternational": "Decima International",
-  "greenhouse:democracyforward": "Democracy Forward",
-  "greenhouse:digicert": "DigiCert",
-  "greenhouse:efficientcomputer": "Efficient Computer",
-  "greenhouse:endorlabs": "Endor Labs",
-  "greenhouse:fireworksai": "Fireworks AI",
-  "greenhouse:fueledcareers": "Fueled",
-  "greenhouse:gitlab": "GitLab",
-  "greenhouse:gitlabcrm": "GitLab",
-  "greenhouse:grvty": "GRVTY",
-  "greenhouse:hrtechx": "HRtechX",
-  "greenhouse:infuse": "INFUSE",
-  "greenhouse:keepersecurity": "Keeper Security",
-  "greenhouse:kinders": "Kinder’s",
-  "greenhouse:locusrobotics": "Locus Robotics",
-  "greenhouse:m9solutions": "M9 Solutions",
-  "greenhouse:maintainx": "MaintainX",
-  "greenhouse:moneyherogroup": "MoneyHero Group",
-  "greenhouse:mongodb": "MongoDB",
-  "greenhouse:oliver": "OLIVER",
-  "greenhouse:paypay": "PayPay",
-  "greenhouse:pivotbio": "Pivot Bio",
-  "greenhouse:polyai": "PolyAI",
-  "greenhouse:privateequityinsights": "Private Equity Insights",
-  "greenhouse:pubnub": "PubNub",
-  "greenhouse:radixark": "RadixArk",
-  "greenhouse:redcellpartners": "Red Cell Partners",
-  "greenhouse:redwoodsoftware": "Redwood Software",
-  "greenhouse:retailinsights": "Retail Insights",
-  "greenhouse:riotgames": "Riot Games",
-  "greenhouse:rocketlab": "Rocket Lab",
-  "greenhouse:sambanovasystems": "SambaNova Systems",
-  "greenhouse:setsales": "SetSales",
-  "greenhouse:strongpointpartners": "Strongpoint Partners",
-  "greenhouse:temporaltechnologies": "Temporal Technologies",
-  "greenhouse:thetradedesk": "The Trade Desk",
-  "greenhouse:togetherai": "Together AI",
-  "greenhouse:trustautomation": "Trust Automation",
-  "greenhouse:unitedveincenters": "United Vein & Vascular Centers",
-  "greenhouse:wppmedia": "WPP Media",
-  "greenhouse:zone5technologies": "Zone 5 Technologies",
-  "icims:americansystems": "AMERICAN SYSTEMS",
-  "icims:apexservicepartners": "Apex Service Partners",
-  "icims:empowerai": "Empower AI",
-  "lever:arsiem": "ARSIEM",
-  "lever:cimgroup": "CIM Group",
-  "lever:feldinc": "Feld Entertainment",
-  "lever:fwgsolutions": "FWG Solutions",
-  "lever:jumpcloud": "JumpCloud",
-  "lever:launchsquad": "LaunchSquad",
-  "lever:merklescience": "Merkle Science"
+  "ashby:1password": {
+    "Name": "1Password",
+    "SourceURL": "https://jobs.ashbyhq.com/1password/6d3c1adb-7100-4a28-9f3f-11af3427f71d",
+    "ObservedAt": "2026-11-26T13:11:46.625Z",
+    "SourceField": "Description"
+  },
+  "ashby:deepl": {
+    "Name": "DeepL",
+    "SourceURL": "https://jobs.ashbyhq.com/DeepL/9f34aa27-dc33-46a4-ad4c-2f0bd59428fd",
+    "ObservedAt": "2026-11-23T12:22:32.084Z",
+    "SourceField": "Description"
+  },
+  "ashby:higgsfieldai": {
+    "Name": "Higgsfield AI",
+    "SourceURL": "https://jobs.ashbyhq.com/higgsfieldai/72d3d742-f590-4fb1-9fd5-776b03b52bf4",
+    "ObservedAt": "2026-11-26T13:11:42.231Z",
+    "SourceField": "Description"
+  },
+  "ashby:jellyfishcareers": {
+    "Name": "Jellyfish",
+    "SourceURL": "https://jobs.ashbyhq.com/jellyfishcareers/efaed604-0af7-4df9-a37d-77a4a3f76823",
+    "ObservedAt": "2026-11-26T13:11:49.398Z",
+    "SourceField": "Description"
+  },
+  "ashby:lancedb": {
+    "Name": "LanceDB",
+    "SourceURL": "https://jobs.ashbyhq.com/lancedb/ec98cf2b-3d82-432b-a4e3-806b97baf81c",
+    "ObservedAt": "2026-11-26T13:11:41.659Z",
+    "SourceField": "Description"
+  },
+  "ashby:livekit": {
+    "Name": "LiveKit",
+    "SourceURL": "https://jobs.ashbyhq.com/livekit/6e63ee2d-92d1-4eb7-b892-7abe0827cf31",
+    "ObservedAt": "2026-11-26T13:11:50.513Z",
+    "SourceField": "Description"
+  },
+  "ashby:openai": {
+    "Name": "OpenAI",
+    "SourceURL": "https://jobs.ashbyhq.com/openai/cffa3a8d-918a-4e91-a1c6-3fa84a454408",
+    "ObservedAt": "2026-11-26T13:11:43.663Z",
+    "SourceField": "Description"
+  },
+  "ashby:scalemath": {
+    "Name": "ScaleMath",
+    "SourceURL": "https://jobs.ashbyhq.com/scalemath/d34fb25c-e70e-48d7-adf7-2986b23dbef8",
+    "ObservedAt": "2026-11-26T13:11:43.997Z",
+    "SourceField": "Description"
+  },
+  "ashby:searchapi": {
+    "Name": "SearchApi",
+    "SourceURL": "https://jobs.ashbyhq.com/SearchApi/16de8d18-20be-430e-8abf-5a49604c3d53",
+    "ObservedAt": "2026-11-26T13:11:46.061Z",
+    "SourceField": "Description"
+  },
+  "ashby:skelar": {
+    "Name": "SKELAR",
+    "SourceURL": "https://jobs.ashbyhq.com/SKELAR/336af994-74f9-482c-8ac3-2deb22084113",
+    "ObservedAt": "2026-11-21T22:00:46.426Z",
+    "SourceField": "Description"
+  },
+  "ashby:tensorwave": {
+    "Name": "TensorWave",
+    "SourceURL": "https://jobs.ashbyhq.com/TensorWave/1a076902-de74-4a7a-add0-4ba5490a33dd",
+    "ObservedAt": "2026-11-26T13:11:43.668Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:10alabs": {
+    "Name": "10a Labs",
+    "SourceURL": "https://job-boards.greenhouse.io/10alabs/jobs/4467508009",
+    "ObservedAt": "2026-11-25T12:16:31.665Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:accenturefederalservices": {
+    "Name": "Accenture Federal Services",
+    "SourceURL": "https://boards.greenhouse.io/accenturefederalservices/jobs/4722430006?gh_jid=4722430006",
+    "ObservedAt": "2026-11-26T13:12:31.937Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:allencontrolsystems": {
+    "Name": "Allen Control Systems",
+    "SourceURL": "https://job-boards.greenhouse.io/allencontrolsystems/jobs/5126176008",
+    "ObservedAt": "2026-11-04T10:07:42.589Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:alphasense": {
+    "Name": "AlphaSense",
+    "SourceURL": "https://job-boards.greenhouse.io/alphasense/jobs/8784167002",
+    "ObservedAt": "2026-11-25T12:16:22.089Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:altentechnologyusa": {
+    "Name": "ALTEN Technology USA",
+    "SourceURL": "https://job-boards.greenhouse.io/altentechnologyusa/jobs/5286699007",
+    "ObservedAt": "2026-11-25T12:16:31.877Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:andurilindustries": {
+    "Name": "Anduril Industries",
+    "SourceURL": "https://boards.greenhouse.io/andurilindustries/jobs/5265615007?gh_jid=5265615007",
+    "ObservedAt": "2026-11-23T12:23:07.920Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:arizeai": {
+    "Name": "Arize AI",
+    "SourceURL": "https://job-boards.greenhouse.io/arizeai/jobs/6231745004",
+    "ObservedAt": "2026-11-25T12:16:37.805Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:avepoint": {
+    "Name": "AvePoint",
+    "SourceURL": "https://www.avepoint.com/careers/job-detail?gh_jid=6933120",
+    "ObservedAt": "2026-11-26T13:12:26.642Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:blackforestlabs": {
+    "Name": "Black Forest Labs",
+    "SourceURL": "https://job-boards.greenhouse.io/blackforestlabs/jobs/4132239008",
+    "ObservedAt": "2026-08-28T11:02:34.076Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:buzzfeed": {
+    "Name": "BuzzFeed",
+    "SourceURL": "https://boards.greenhouse.io/buzzfeed/jobs/8155125?gh_jid=8155125",
+    "ObservedAt": "2026-11-26T13:12:40.553Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:caseguard": {
+    "Name": "CaseGuard",
+    "SourceURL": "https://job-boards.greenhouse.io/caseguard/jobs/5135102008",
+    "ObservedAt": "2026-11-26T13:12:37.194Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:casetify": {
+    "Name": "CASETiFY",
+    "SourceURL": "https://job-boards.greenhouse.io/casetify/jobs/6103616004",
+    "ObservedAt": "2026-11-26T13:12:24.526Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:cfoinsights": {
+    "Name": "CFO Insights",
+    "SourceURL": "https://job-boards.greenhouse.io/cfoinsights/jobs/5478607003",
+    "ObservedAt": "2026-11-26T13:12:27.616Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:chargepoint": {
+    "Name": "ChargePoint",
+    "SourceURL": "https://www.chargepoint.com/about/opportunities/job/?gh_jid=8924808002",
+    "ObservedAt": "2026-11-24T22:08:56.490Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:codeandtheory": {
+    "Name": "Code and Theory",
+    "SourceURL": "https://www.codeandtheory.com/careers/8939320002?gh_jid=8939320002",
+    "ObservedAt": "2026-11-26T13:12:46.098Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:coreone": {
+    "Name": "Core One",
+    "SourceURL": "https://job-boards.greenhouse.io/coreone/jobs/8811743002",
+    "ObservedAt": "2026-11-26T13:12:37.444Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:decimainternational": {
+    "Name": "Decima International",
+    "SourceURL": "https://job-boards.greenhouse.io/decimainternational/jobs/4715004006",
+    "ObservedAt": "2026-11-25T12:16:29.423Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:democracyforward": {
+    "Name": "Democracy Forward",
+    "SourceURL": "https://job-boards.greenhouse.io/democracyforward/jobs/5493160008",
+    "ObservedAt": "2026-11-25T10:07:41.513Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:digicert": {
+    "Name": "DigiCert",
+    "SourceURL": "https://www.digicert.com/careers/?gh_jid=8857266002",
+    "ObservedAt": "2026-11-26T13:12:43.649Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:efficientcomputer": {
+    "Name": "Efficient Computer",
+    "SourceURL": "https://job-boards.greenhouse.io/efficientcomputer/jobs/4473415009",
+    "ObservedAt": "2026-11-26T13:12:41.850Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:endorlabs": {
+    "Name": "Endor Labs",
+    "SourceURL": "https://job-boards.greenhouse.io/endorlabs/jobs/4750307005",
+    "ObservedAt": "2026-11-26T13:12:42.341Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:fireworksai": {
+    "Name": "Fireworks AI",
+    "SourceURL": "https://job-boards.greenhouse.io/fireworksai/jobs/4329641009",
+    "ObservedAt": "2026-07-31T10:18:08.016Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:fueledcareers": {
+    "Name": "Fueled",
+    "SourceURL": "https://job-boards.greenhouse.io/fueledcareers/jobs/5162182008",
+    "ObservedAt": "2026-11-26T13:12:39.391Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:gitlab": {
+    "Name": "GitLab",
+    "SourceURL": "https://job-boards.greenhouse.io/gitlab/jobs/8922693002",
+    "ObservedAt": "2026-11-26T13:12:40.925Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:gitlabcrm": {
+    "Name": "GitLab",
+    "SourceURL": "https://job-boards.greenhouse.io/gitlabcrm/jobs/8099105002",
+    "ObservedAt": "2026-11-26T13:12:39.532Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:grvty": {
+    "Name": "GRVTY",
+    "SourceURL": "https://job-boards.greenhouse.io/grvty/jobs/4237345009",
+    "ObservedAt": "2026-11-26T13:12:42.591Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:hrtechx": {
+    "Name": "HRtechX",
+    "SourceURL": "https://job-boards.greenhouse.io/hrtechx/jobs/5478609003",
+    "ObservedAt": "2026-11-26T13:12:28.214Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:infuse": {
+    "Name": "INFUSE",
+    "SourceURL": "https://job-boards.greenhouse.io/infuse/jobs/4752715005",
+    "ObservedAt": "2026-11-25T12:16:28.361Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:keepersecurity": {
+    "Name": "Keeper Security",
+    "SourceURL": "https://job-boards.greenhouse.io/keepersecurity/jobs/4444326009",
+    "ObservedAt": "2026-11-25T12:16:38.254Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:kinders": {
+    "Name": "Kinder’s",
+    "SourceURL": "https://job-boards.greenhouse.io/kinders/jobs/5461839008",
+    "ObservedAt": "2026-11-25T12:16:32.031Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:locusrobotics": {
+    "Name": "Locus Robotics",
+    "SourceURL": "https://job-boards.greenhouse.io/locusrobotics/jobs/5268902007",
+    "ObservedAt": "2026-11-20T10:09:18.881Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:m9solutions": {
+    "Name": "M9 Solutions",
+    "SourceURL": "https://job-boards.greenhouse.io/m9solutions/jobs/5253576007",
+    "ObservedAt": "2026-11-25T12:16:27.791Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:maintainx": {
+    "Name": "MaintainX",
+    "SourceURL": "https://job-boards.greenhouse.io/maintainx/jobs/5142109007",
+    "ObservedAt": "2026-06-29T14:24:07.604Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:moneyherogroup": {
+    "Name": "MoneyHero Group",
+    "SourceURL": "https://job-boards.greenhouse.io/moneyherogroup/jobs/8199776003",
+    "ObservedAt": "2026-11-21T22:06:23.877Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:mongodb": {
+    "Name": "MongoDB",
+    "SourceURL": "https://www.mongodb.com/careers/job/?gh_jid=8231370",
+    "ObservedAt": "2026-11-25T12:16:35.978Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:oliver": {
+    "Name": "OLIVER",
+    "SourceURL": "https://job-boards.greenhouse.io/oliver/jobs/8201237",
+    "ObservedAt": "2026-11-24T10:09:18.910Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:paypay": {
+    "Name": "PayPay",
+    "SourceURL": "https://job-boards.greenhouse.io/paypay/jobs/5499805004",
+    "ObservedAt": "2026-11-25T12:16:37.464Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:pivotbio": {
+    "Name": "Pivot Bio",
+    "SourceURL": "https://www.pivotbio.com/job-description?gh_jid=8586256002",
+    "ObservedAt": "2026-11-26T13:12:24.812Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:polyai": {
+    "Name": "PolyAI",
+    "SourceURL": "https://job-boards.eu.greenhouse.io/polyai/jobs/5042595101",
+    "ObservedAt": "2026-11-21T22:07:30.517Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:privateequityinsights": {
+    "Name": "Private Equity Insights",
+    "SourceURL": "https://job-boards.greenhouse.io/privateequityinsights/jobs/5478612003",
+    "ObservedAt": "2026-11-26T13:12:29.584Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:pubnub": {
+    "Name": "PubNub",
+    "SourceURL": "https://www.pubnub.com/company/careers/?gh_jid=8326747",
+    "ObservedAt": "2026-11-25T12:16:33.585Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:radixark": {
+    "Name": "RadixArk",
+    "SourceURL": "https://job-boards.greenhouse.io/radixark/jobs/4329276009",
+    "ObservedAt": "2026-10-04T21:02:19.181Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:redcellpartners": {
+    "Name": "Red Cell Partners",
+    "SourceURL": "https://job-boards.greenhouse.io/redcellpartners/jobs/5278075007",
+    "ObservedAt": "2026-11-25T12:16:29.862Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:redwoodsoftware": {
+    "Name": "Redwood Software",
+    "SourceURL": "https://job-boards.greenhouse.io/redwoodsoftware/jobs/4470810009",
+    "ObservedAt": "2026-11-24T22:08:58.778Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:retailinsights": {
+    "Name": "Retail Insights",
+    "SourceURL": "https://job-boards.greenhouse.io/retailinsights/jobs/5478613003",
+    "ObservedAt": "2026-11-26T13:12:30.539Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:riotgames": {
+    "Name": "Riot Games",
+    "SourceURL": "https://www.riotgames.com/en/work-with-us/job/8115072?gh_jid=8115072",
+    "ObservedAt": "2026-11-25T12:16:34.590Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:rocketlab": {
+    "Name": "Rocket Lab",
+    "SourceURL": "https://job-boards.greenhouse.io/rocketlab/jobs/8201123003",
+    "ObservedAt": "2026-11-26T13:12:36.847Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:sambanovasystems": {
+    "Name": "SambaNova Systems",
+    "SourceURL": "https://sambanova.ai/sambanova-available-positions/?gh_jid=6206856004",
+    "ObservedAt": "2026-11-26T13:12:46.363Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:setsales": {
+    "Name": "SetSales",
+    "SourceURL": "https://job-boards.greenhouse.io/setsales/jobs/5482570003",
+    "ObservedAt": "2026-11-26T13:12:24.165Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:strongpointpartners": {
+    "Name": "Strongpoint Partners",
+    "SourceURL": "https://job-boards.greenhouse.io/strongpointpartners/jobs/5489453008",
+    "ObservedAt": "2026-11-25T12:16:28.394Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:temporaltechnologies": {
+    "Name": "Temporal Technologies",
+    "SourceURL": "https://job-boards.greenhouse.io/temporaltechnologies/jobs/5209443007",
+    "ObservedAt": "2026-08-28T11:02:37.990Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:thetradedesk": {
+    "Name": "The Trade Desk",
+    "SourceURL": "https://job-boards.greenhouse.io/thetradedesk/jobs/5272640007",
+    "ObservedAt": "2026-11-25T12:16:30.880Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:togetherai": {
+    "Name": "Together AI",
+    "SourceURL": "https://job-boards.greenhouse.io/togetherai/jobs/5271149007",
+    "ObservedAt": "2026-11-25T12:16:30.629Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:trustautomation": {
+    "Name": "Trust Automation",
+    "SourceURL": "https://job-boards.greenhouse.io/trustautomation/jobs/8933670002",
+    "ObservedAt": "2026-11-25T12:16:35.453Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:unitedveincenters": {
+    "Name": "United Vein & Vascular Centers",
+    "SourceURL": "https://job-boards.greenhouse.io/unitedveincenters/jobs/5479761008",
+    "ObservedAt": "2026-11-23T22:11:08.799Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:wppmedia": {
+    "Name": "WPP Media",
+    "SourceURL": "https://job-boards.greenhouse.io/wppmedia/jobs/5307340008",
+    "ObservedAt": "2026-11-26T13:12:27.489Z",
+    "SourceField": "Description"
+  },
+  "greenhouse:zone5technologies": {
+    "Name": "Zone 5 Technologies",
+    "SourceURL": "https://job-boards.greenhouse.io/zone5technologies/jobs/5387846008",
+    "ObservedAt": "2026-11-24T22:08:59.448Z",
+    "SourceField": "Description"
+  },
+  "icims:americansystems": {
+    "Name": "AMERICAN SYSTEMS",
+    "SourceURL": "https://careers-americansystems.icims.com/jobs/4774/security-specialist---technical-writer/job",
+    "ObservedAt": "2026-11-12T22:16:17.310Z",
+    "SourceField": "Description"
+  },
+  "icims:apexservicepartners": {
+    "Name": "Apex Service Partners",
+    "SourceURL": "https://careers-apexservicepartners.icims.com/jobs/26848/content-writer/job",
+    "ObservedAt": "2026-11-24T22:16:27.814Z",
+    "SourceField": "Description"
+  },
+  "icims:empowerai": {
+    "Name": "Empower AI",
+    "SourceURL": "https://careers-empowerai.icims.com/jobs/9142/contact-center-knowledge-manager/job",
+    "ObservedAt": "2026-11-05T22:09:05.900Z",
+    "SourceField": "Description"
+  },
+  "lever:arsiem": {
+    "Name": "ARSIEM",
+    "SourceURL": "https://jobs.lever.co/arsiem/e1b1e38e-a3d1-48b3-b14c-26edd1b79375",
+    "ObservedAt": "2026-11-26T13:13:35.635Z",
+    "SourceField": "Description"
+  },
+  "lever:cimgroup": {
+    "Name": "CIM Group",
+    "SourceURL": "https://jobs.lever.co/cimgroup/e4942b3b-d317-4f7d-aaa0-a4e319a7daf6",
+    "ObservedAt": "2026-11-26T13:13:39.135Z",
+    "SourceField": "Description"
+  },
+  "lever:feldinc": {
+    "Name": "Feld Entertainment",
+    "SourceURL": "https://jobs.lever.co/feldinc/62b04ab7-b6ba-4436-a03f-eb7bc23c6263",
+    "ObservedAt": "2026-11-21T14:09:01.634Z",
+    "SourceField": "Description"
+  },
+  "lever:fwgsolutions": {
+    "Name": "FWG Solutions",
+    "SourceURL": "https://jobs.lever.co/fwgsolutions/5d205b9a-3897-42de-8ba2-ed72940671c9",
+    "ObservedAt": "2026-11-26T13:13:34.788Z",
+    "SourceField": "Description"
+  },
+  "lever:jumpcloud": {
+    "Name": "JumpCloud",
+    "SourceURL": "https://jobs.lever.co/jumpcloud/7e142e32-874c-4dbe-a8fc-96284503c553",
+    "ObservedAt": "2026-11-26T13:13:50.607Z",
+    "SourceField": "Description"
+  },
+  "lever:launchsquad": {
+    "Name": "LaunchSquad",
+    "SourceURL": "https://jobs.lever.co/launchsquad/6a0f37d9-6a1e-418b-8ebe-b52974222d43",
+    "ObservedAt": "2026-11-26T13:13:32.073Z",
+    "SourceField": "Description"
+  },
+  "lever:merklescience": {
+    "Name": "Merkle Science",
+    "SourceURL": "https://jobs.lever.co/merklescience/36186ffe-4880-4c21-bd93-f154948eb9be",
+    "ObservedAt": "2026-11-26T13:13:50.045Z",
+    "SourceField": "Description"
+  }
 }

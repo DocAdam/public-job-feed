@@ -27,7 +27,9 @@ function getCanonicalURLKey(value) {
   try {
     const url = new URL(text);
     const pathname = url.pathname.replace(/\/+$/g, "");
-    return `${url.protocol.toLowerCase()}//${url.hostname.toLowerCase()}${pathname}`;
+    const jobIds = [...new Set(url.searchParams.getAll("gh_jid").filter((value) => /^\d+$/.test(value)))].sort();
+    const query = new URLSearchParams(jobIds.map((id) => ["gh_jid", id])).toString();
+    return `${url.protocol.toLowerCase()}//${url.hostname.toLowerCase()}${pathname}${query ? `?${query}` : ""}`;
   } catch (error) {
     return "";
   }

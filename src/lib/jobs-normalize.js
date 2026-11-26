@@ -3,7 +3,7 @@ const { matchTitle } = require("./title-match");
 const { getTitleReview } = require("./title-review");
 const { detectSalary } = require("./salary-detect");
 const { detectWorkArrangement } = require("./work-arrangement");
-const { resolveCompanyDisplayName } = require("./company-display-name");
+const { getEmployerField, resolveCompanyDisplayName } = require("./company-display-name");
 
 function cleanText(value) {
   if (value === null || value === undefined) {
@@ -130,8 +130,8 @@ function getNestedText(object, path) {
   return cleanText(value);
 }
 
-function getCompanyName(context, ats = context.ats, sourceName) {
-  return resolveCompanyDisplayName({ ATS: ats, Company: context.company, CatalogSlug: context.catalogSlug }, sourceName);
+function getCompanyName(context, ats, job) {
+  return resolveCompanyDisplayName({ ATS: ats, Company: context.company, CatalogSlug: context.catalogSlug }, getEmployerField(job, ats)?.RawValue);
 }
 
 function normalizeGenericAtsJob(job, context, titleRecords, fields) {
@@ -160,7 +160,7 @@ function normalizeGenericAtsJob(job, context, titleRecords, fields) {
     ...extractEmploymentType(job, { Title: title, Description: description, URL: fields.url }, context),
     Source: "public-job-feed",
     ATS: context.ats,
-    Company: getCompanyName(context, context.ats, job.hiringOrganization?.name),
+    Company: getCompanyName(context, context.ats, job),
     CompanyKey: context.companyKey,
     Title: title,
     Location: location,
@@ -235,7 +235,7 @@ function normalizeAshbyJob(job, context, titleRecords) {
     Source: "Ashby posting API",
     ...extractEmploymentType(job, { Title: title, Description: description, URL: job.jobUrl || job.applyUrl }, { ...context, ats: "ashby" }),
     ATS: "ashby",
-    Company: getCompanyName(context, "ashby", job.hiringOrganization?.name),
+    Company: getCompanyName(context, "ashby", job),
     CompanyKey: context.companyKey,
     Title: title,
     Location: baseJob.Location,
@@ -324,7 +324,7 @@ function normalizeGreenhouseJob(job, context, titleRecords) {
     Source: "public-job-feed",
     ...extractEmploymentType(job, { Title: title, Description: description, URL: job.absolute_url }, { ...context, ats: "greenhouse" }),
     ATS: "greenhouse",
-    Company: getCompanyName(context, "greenhouse", getFirstText(job.company_name, job.hiringOrganization?.name)),
+    Company: getCompanyName(context, "greenhouse", job),
     CompanyKey: context.companyKey,
     Title: title,
     Location: location,
@@ -425,7 +425,7 @@ function normalizeLeverJob(job, context, titleRecords) {
     Source: "public-job-feed",
     ...extractEmploymentType(job, { Title: title, Description: description, URL: job.hostedUrl }, { ...context, ats: "lever" }),
     ATS: "lever",
-    Company: getCompanyName(context, "lever", job.hiringOrganization?.name),
+    Company: getCompanyName(context, "lever", job),
     CompanyKey: context.companyKey,
     Title: title,
     Location: location,

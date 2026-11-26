@@ -78,6 +78,23 @@ async function main() {
     assert.ok(manifest.MaxRssBytes >= manifest.FinalRssBytes);
     assert.ok(manifest.StagingBytesAtCompletion > 0);
 
+    const identityStaging = path.join(parentPath, "posting-identity");
+    const identityInput = path.join(parentPath, "posting-identity.json");
+    const { groups } = require("./fixtures/greenhouse-query-posting-identity.json");
+    const identityRows = groups.flatMap(({ CatalogSlug, canonicalPath, postings }) => postings.map(posting => ({
+      ...fixtureRows[0], ...posting, ATS: "greenhouse", CatalogSlug, CompanyKey: CatalogSlug,
+      CanonicalURLKey: canonicalPath, DuplicateGroupKey: canonicalPath,
+    })));
+    await fs.writeFile(identityInput, `[\n${identityRows.map(posting => JSON.stringify(posting)).join(",\n")}\n]\n`);
+    const identityRun = runDryRun(identityInput, identityStaging);
+    assert.equal(identityRun.status, 0, identityRun.stderr);
+    const identityDb = new Database(path.join(await getOnlyDirectory(identityStaging), "run-store.sqlite"), { readonly: true });
+    try {
+      const selected = identityDb.prepare("SELECT row_json FROM selected_rows WHERE slice_name='deduped-top'").all()
+        .map(result => JSON.parse(result.row_json).URL).sort();
+      assert.deepEqual(selected, identityRows.map(posting => posting.URL).sort());
+    } finally { identityDb.close(); }
+
     const invalidStaging = path.join(parentPath, "invalid");
     const invalidRun = runDryRun(invalidFixture, invalidStaging);
     assert.notEqual(invalidRun.status, 0, "Malformed input must fail");

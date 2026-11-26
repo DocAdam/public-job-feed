@@ -314,6 +314,7 @@ async function writeRefreshBatch(ats, candidates, options, titleRecords, generat
   const runResults = await fetchAtsRows(rowsToFetch, ats, titleRecords, options.delayMs, options.concurrency);
   const artifacts = buildJobExportArtifacts(runResults.jobRows, runResults.fetchLogRows, titleRecords, generatedAt);
   artifacts.fetchLogRows = runResults.fetchLogRows;
+  artifacts.ingestionEvidence = runResults.ingestionEvidence;
   artifacts.summary.ATS = ats;
   artifacts.summary.Priority = "REFRESH";
   artifacts.summary.Offset = 0;

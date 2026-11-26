@@ -4,6 +4,8 @@ const Database = require("better-sqlite3");
 const {
   buildSelectionReason,
   compareRows,
+  createDedupeLinker,
+  getStablePostingIdentity,
   summarizeRejectedRows,
 } = require("../exports/export-dedupe");
 
@@ -254,7 +256,13 @@ function resolveDedupe() {
     ).get(sliceName);
     const parent = new Int32Array(maxId + 1);
     const variants = new Map();
-    for (const item of db.prepare("SELECT m.row_id, r.row_json FROM dedupe_memberships m JOIN rows r ON r.id=m.row_id WHERE m.slice_name=?").iterate(sliceName)) variants.set(item.row_id, employmentVariant(JSON.parse(item.row_json)));
+    const identities = new Map();
+    for (const item of db.prepare("SELECT m.row_id, r.row_json FROM dedupe_memberships m JOIN rows r ON r.id=m.row_id WHERE m.slice_name=?").iterate(sliceName)) {
+      const row = JSON.parse(item.row_json);
+      variants.set(item.row_id, employmentVariant(row));
+      const identity = getStablePostingIdentity(row);
+      if (identity) identities.set(item.row_id, identity);
+    }
     const size = new Int32Array(maxId + 1);
     const membershipSequence = new Int32Array(maxId + 1);
     const maximumSequence = new Int32Array(maxId + 1);
@@ -274,24 +282,20 @@ function resolveDedupe() {
       }
       return root;
     };
+    const linkKey = createDedupeLinker(find, (left, right) => { parent[right] = left; }, variants, identities);
     let key = "";
-    let anchor = 0;
+    let members = [];
     for (const entry of db.prepare(
       "SELECT dedupe_key, row_id FROM dedupe_keys WHERE slice_name = ? ORDER BY dedupe_key, row_id"
     ).iterate(sliceName)) {
       if (entry.dedupe_key !== key) {
+        linkKey(key, members);
         key = entry.dedupe_key;
-        anchor = entry.row_id;
-      } else {
-        const left = find(anchor);
-        const right = find(entry.row_id);
-        const strong = key.startsWith("canonical");
-        if (left !== right && (strong || variants.get(left) === variants.get(right))) {
-          parent[right] = left;
-          if (variants.get(left) !== variants.get(right)) variants.set(left, `mixed:${left}`);
-        }
+        members = [];
       }
+      members.push(entry.row_id);
     }
+    linkKey(key, members);
     for (let rowId = 1; rowId <= maxId; rowId += 1) {
       if (parent[rowId] === 0) continue;
       const root = find(rowId);

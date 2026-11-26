@@ -1,5 +1,7 @@
 const { withBatchRun } = require("../lib/batch-run");
 const { boardDiagnostic, redactText, safeUrl } = require("../lib/failure-diagnostics");
+const { collectIngestionEvidence, mergeIngestionEvidence } = require("../lib/ingestion-evidence");
+const { getStablePostingIdentity } = require("../lib/dedupe-select");
 const fs = require("fs/promises");
 const path = require("path");
 const { fetchAshbyBoard, getAshbyFetchUrl, getAshbySlugFromUrl } = require("../lib/ats/ashby");
@@ -357,6 +359,7 @@ function getOutputPaths(batchDir) {
   return {
     publicFeedCsv: path.join(batchDir, "public-job-feed-batch.csv"),
     publicFeedJson: path.join(batchDir, "public-job-feed-batch.json"),
+    ingestionEvidenceJson: path.join(batchDir, "ingestion-evidence-v1.json"),
     summaryCsv: path.join(batchDir, "jobs-batch-summary.csv"),
     summaryJson: path.join(batchDir, "jobs-batch-summary.json"),
     fetchLogCsv: path.join(batchDir, "jobs-batch-fetch-log.csv"),
@@ -427,7 +430,9 @@ function mergeJobs(existingRows, newRows) {
   const byKey = new Map();
 
   for (const row of [...existingRows, ...newRows]) {
-    const key = row.JobKey || `${row.ATS}:${row.RawJobId || row.URL || row.CompanyKey}:${row.Title}`;
+    const identity = getStablePostingIdentity(row);
+    const key = identity ? JSON.stringify([identity.source, identity.rawJobId])
+      : row.JobKey || `${row.ATS}:${row.RawJobId || row.URL || row.CompanyKey}:${row.Title}`;
     byKey.set(key, row);
   }
 
@@ -466,24 +471,13 @@ async function fetchOneAtsRow(row, ats, titleRecords) {
     const result = await fetchAtsBoard(ats, slug, row);
     const jobs = result.jobs;
     const status = jobs.length > 0 ? "success" : "empty";
-    const jobRows = jobs.map((job) =>
-      normalizeAtsJob(
-        ats,
-        job,
-        {
-          company: row.PreferredCompanyName || "",
-          companyKey: row.CompanyKey || "",
-          catalogSlug: slug,
-          boardUrl,
-          fetchUrl: result.fetchUrl,
-          fetchedAt,
-        },
-        titleRecords
-      )
-    );
+    const context = { company: row.PreferredCompanyName || "", companyKey: row.CompanyKey || "", catalogSlug: slug,
+      boardUrl, fetchUrl: result.fetchUrl, fetchedAt };
+    const jobRows = jobs.map(job => normalizeAtsJob(ats, job, context, titleRecords));
 
     return {
       jobRows,
+      ingestionEvidence: jobs.map((job, index) => collectIngestionEvidence(job, jobRows[index], context)),
       fetchLogRow: {
         ATS: ats,
         Company: row.PreferredCompanyName || "",
@@ -588,6 +582,7 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
   const orderedResults = results.filter(Boolean);
   return {
     jobRows: orderedResults.flatMap((result) => result.jobRows),
+    ingestionEvidence: orderedResults.flatMap((result) => result.ingestionEvidence || []),
     fetchLogRows: orderedResults.map((result) => result.fetchLogRow),
   };
 }
@@ -600,6 +595,7 @@ async function writeBatchOutputs(outputPaths, artifacts, { includePublicFeedCsv 
     await writeCsv(outputPaths.publicFeedCsv, publicFeedHeaders, toCsvRows(artifacts.publicFeedRows));
   }
   await writeLargeJsonArrayFile(outputPaths.publicFeedJson, artifacts.publicFeedRows);
+  if (artifacts.ingestionEvidence) await writeLargeJsonArrayFile(outputPaths.ingestionEvidenceJson, artifacts.ingestionEvidence);
   await writeCsv(outputPaths.summaryCsv, summaryHeaders, [artifacts.summary]);
   await writeJsonFile(outputPaths.summaryJson, artifacts.summary);
   await writeCsv(outputPaths.titleBucketSummaryCsv, bucketSummaryHeaders, artifacts.bucketSummaryRows);
@@ -665,6 +661,7 @@ async function main() {
     const selectedRows = getCandidateRows(crawlQueue, ats, priority, safeLimit, safeOffset);
     const existingFetchLogRows = resume ? await readJsonIfExists(outputPaths.fetchLogJson, []) : [];
     const existingJobRows = resume ? await readJsonIfExists(outputPaths.publicFeedJson, []) : [];
+    const existingEvidence = resume ? await readJsonIfExists(outputPaths.ingestionEvidenceJson, []) : [];
     const attemptedSlugs = getAttemptedSlugs(existingFetchLogRows);
     const rowsToFetch = selectedRows.filter((row) => !attemptedSlugs.has(getAtsSlug(row, ats)));
     const skippedDueToResume = selectedRows.length - rowsToFetch.length;
@@ -689,6 +686,7 @@ async function main() {
     await phase("build_artifacts");
     const artifacts = buildJobExportArtifacts(mergedRawJobRows, mergedFetchLogRows, titleRecords, generatedAt);
     artifacts.fetchLogRows = mergedFetchLogRows;
+    artifacts.ingestionEvidence = mergeIngestionEvidence(existingEvidence, runResults.ingestionEvidence, mergedRawJobRows);
 
     await phase("write_outputs");
     await writeBatchOutputs(outputPaths, artifacts, { includePublicFeedCsv });

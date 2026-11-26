@@ -1,6 +1,8 @@
 const assert = require("assert/strict");
 const legacyDedupe = require("../lib/dedupe-select");
 const exportDedupe = require("../adapters/exports/export-dedupe");
+const { addDedupeFields, getCanonicalURLKey } = require("../lib/job-dedupe");
+const queryIdentityFixture = require("./fixtures/greenhouse-query-posting-identity.json");
 
 function row(overrides = {}) {
   return {
@@ -62,6 +64,7 @@ const distinctSameSourceRows = [
     ATS: "direct-employer",
     Company: "NetApp",
     CompanyKey: "netapp",
+    CatalogSlug: "netapp-technical-writer-1448139200",
     RawJobId: "1448139200",
     URL: "https://jobs.netapp.com/job/Morrisville-Technical-Writer-NC-27560/1448139200/",
     CanonicalURLKey: "https://jobs.netapp.com/job/Morrisville-Technical-Writer-NC-27560/1448139200",
@@ -71,6 +74,7 @@ const distinctSameSourceRows = [
     ATS: "direct-employer",
     Company: "NetApp",
     CompanyKey: "netapp",
+    CatalogSlug: "netapp-technical-writer-1450475000",
     RawJobId: "1450475000",
     URL: "https://jobs.netapp.com/job/Morrisville-Technical-Writer-NC-27560/1450475000/",
     CanonicalURLKey: "https://jobs.netapp.com/job/Morrisville-Technical-Writer-NC-27560/1450475000",
@@ -98,5 +102,26 @@ const crossSourceRows = [
 ];
 assertDedupeParity(crossSourceRows, "cross-source-fixture");
 assert.equal(exportDedupe.selectDedupedRows(crossSourceRows, "cross-source-fixture").rows.length, 1);
+
+assert.equal(queryIdentityFixture.groups.length, 10);
+for (const { CatalogSlug, canonicalPath, postings } of queryIdentityFixture.groups) {
+  const savedRows = postings.map(posting => row({ ...posting, ATS: "greenhouse", CatalogSlug,
+    CompanyKey: CatalogSlug, CanonicalURLKey: canonicalPath, DuplicateGroupKey: canonicalPath }));
+  const expectedIds = postings.map(posting => posting.RawJobId);
+  for (const input of [savedRows, addDedupeFields(savedRows)]) {
+    const result = exportDedupe.selectDedupedRows(input, "query-posting-identity");
+    assert.deepEqual(result.rows.map(posting => posting.RawJobId), expectedIds, CatalogSlug);
+  }
+}
+assert.equal(getCanonicalURLKey("https://example.com/jobs/?utm_source=x&gh_jid=42&gh_jid=42#apply"), "https://example.com/jobs?gh_jid=42");
+assert.equal(getCanonicalURLKey("https://example.com/jobs/?utm_source=x#apply"), "https://example.com/jobs");
+const conflict = [
+  row({ ATS: "greenhouse", CatalogSlug: "north", RawJobId: "101", CanonicalURLKey: "https://example.test/apply", DuplicateGroupKey: "left" }),
+  row({ ATS: "greenhouse", CatalogSlug: "north", RawJobId: "102", CanonicalURLKey: "https://example.test/102", DuplicateGroupKey: "bridge" }),
+  row({ ATS: "lever", CatalogSlug: "north", RawJobId: "a", CanonicalURLKey: "https://example.test/apply", DuplicateGroupKey: "bridge" }),
+];
+assert.equal(exportDedupe.selectDedupedRows(conflict, "conflicting-id-bridge").rows.length, 2);
+const sharedPath = conflict.slice(0, 2).map(posting => ({ ...posting, CanonicalURLKey: "https://example.test/apply" }));
+assert.equal(exportDedupe.selectDedupedRows(sharedPath, "conflicting-canonical-id").rows.length, 2);
 
 console.log("Dedupe selection tests passed.");
