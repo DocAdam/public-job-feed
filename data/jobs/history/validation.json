@@ -1,28 +1,28 @@
 {
   "status": "passed",
-  "generation": "9a58cd90-ac54-49f6-9d1f-2a5b58c98fa4",
-  "database_sha256": "cf770ef2bb5d9cdb62274607332e1f7d44f8d35ae3e5be5804b3ff22b5d2a7d1",
-  "source_manifest_hash": "e795a2af933cf0a32fdfb91d8ffb959950976adf200c29980a42bca0cbeced9a",
+  "generation": "ae90a087-fdf6-494b-a853-5fdf80149842",
+  "database_sha256": "b581f732c32627a3313755e289f9b45d8be751fb5d347b491b4854f1d5ab1e29",
+  "source_manifest_hash": "05b5ad4b6e816172f6cb4efd36445cd7876d3123883f8a4061fde7a89a199185",
   "format": "v2",
-  "observations": "142429",
-  "canonical_urls": "4198",
-  "job_keys": "4128",
-  "company_keys": "1798",
-  "raw_top_match_rows": "142439",
-  "raw_job_keys": "4128",
+  "observations": "147390",
+  "canonical_urls": "4250",
+  "job_keys": "4180",
+  "company_keys": "1818",
+  "raw_top_match_rows": "147400",
+  "raw_job_keys": "4180",
   "good_job_exceptions": "42",
-  "raw_good_job_rows": "124553",
+  "raw_good_job_rows": "128589",
   "duplicate_canonical_rows": "10",
-  "snapshots": "186",
+  "snapshots": "191",
   "latest": {
-    "snapshot_id": "20261121-0830",
-    "observed_at": "2026-11-21 08:30:00",
-    "total_postings": "980",
-    "good_postings": "810",
-    "remote_postings": "206",
-    "hybrid_postings": "138",
-    "onsite_postings": "602",
-    "us_remote_eligible_count": "63",
+    "snapshot_id": "20261126-0735",
+    "observed_at": "2026-11-26 07:35:00",
+    "total_postings": "982",
+    "good_postings": "792",
+    "remote_postings": "227",
+    "hybrid_postings": "125",
+    "onsite_postings": "595",
+    "us_remote_eligible_count": "69",
     "company_count": 590,
     "catalog_slug_count": 596,
     "ats_type_count": 7
@@ -168,9 +168,9 @@
           "Source",
           "Employment Type"
         ],
-        "snapshots": 29,
+        "snapshots": 34,
         "first": "20261024-0954",
-        "last": "20261121-0830"
+        "last": "20261126-0735"
       }
     ],
     "03_top_matches_full.csv": [
@@ -322,9 +322,9 @@
           "DedupeSelectionReason",
           "DedupeGroupSize"
         ],
-        "snapshots": 29,
+        "snapshots": 34,
         "first": "20261024-0954",
-        "last": "20261121-0830"
+        "last": "20261126-0735"
       }
     ]
   },
