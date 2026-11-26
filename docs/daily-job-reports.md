@@ -4,11 +4,14 @@
 The normal refresh creates two separate daily comparison reports from the two newest
 timestamped Google Sheets packages:
 
-- The US report includes only jobs where `Work Arrangement` is `Remote` and
-  the location has an explicit US marker.
-- The international report includes only jobs where `Work Arrangement` is
-  `Remote` and the location has an explicit non-US country, region, or
-  worldwide marker.
+- The US report uses the same Remote and US eligibility rule as the public
+  remote-US slice.
+- The international report includes Remote jobs with normalized non-US
+  geography or an explicit worldwide label.
+
+Both reports use the linked detailed records when they are available. For
+older packages with only the simple CSV, they apply the shared location rules
+to the saved display fields.
 
 A multi-region job, such as `US / Canada`, can be in both reports. A generic
 `Remote` location is not enough for either report because the eligible

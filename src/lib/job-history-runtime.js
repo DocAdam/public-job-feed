@@ -62,7 +62,9 @@ async function verifyManifest(saved){
 async function worker(operation,args,{heap=128}={}){
   const {stdout}=await run(process.execPath,[`--max-old-space-size=${heap}`,'--expose-gc',path.join(__dirname,'../scripts/job-history-runtime-worker.js'),operation,...args],{maxBuffer:8*MiB});const result=JSON.parse(stdout);stats.worker_peak_rss_bytes=Math.max(stats.worker_peak_rss_bytes,result.peak_rss_bytes);return result;
 }
-async function inspect(database,root){return worker('inspect',[path.resolve(database),path.resolve(root)]);}
+async function inspect(database,root,{allowPriorDefinition=false}={}){
+  return worker('inspect',[path.resolve(database),path.resolve(root),...(allowPriorDefinition?['--allow-prior-definition']:[])]);
+}
 async function runHistory(mode,options={}){
   if(!['build','update','audit','compact'].includes(mode))throw new Error('Expected build, update, audit or compact');
   const database=path.resolve(options.database||'data/jobs/history/jobs-history.duckdb'),root=await fs.realpath(options.root||'data/jobs/gsheet-package');
@@ -75,13 +77,15 @@ async function runHistory(mode,options={}){
     if(mode==='compact'&&format!=='v2')throw new Error('Compaction requires v2');
     if(format==='v1'||(format==='absent'&&options.format!=='v2'))return require('./jobs-history').runLegacyHistory(mode,{...options,root,database,lease});
     if(format==='absent'&&mode!=='build')throw new Error('History database does not exist');
-    if(mode==='audit'){const result=(await inspect(database,root)).result;if(result.pending_snapshots.length)throw new Error('Source snapshots not imported');return {...result,mode};}
+    if(mode==='audit'){const result=(await inspect(database,root,{allowPriorDefinition:true})).result;if(result.pending_snapshots.length)throw new Error('Source snapshots not imported');return {...result,mode};}
     await noWal(database);
     const sources=await manifest(root),oldHash=format==='absent'?null:await fileHash(database);
     const ids=format==='absent'?[]:await openRead(database,async c=>(await query(c,'SELECT snapshot_id FROM snapshots ORDER BY snapshot_id')).map(r=>r.snapshot_id));
     if(ids.some(id=>!sources.ids.includes(id)))throw new Error('Stored source snapshot is missing');
-    if(format!=='absent')await inspect(database,root); // checks imported source bytes; permits new packages
-    if(mode==='update'&&sources.ids.every(id=>ids.includes(id))){await verifyManifest(sources);return {...(await inspect(database,root)).result,mode,imported:0};}
+    const existing = format==='absent' ? null : (await inspect(database,root,{allowPriorDefinition:mode==='update'})).result;
+    if(mode==='update'&&!existing.stale_metric_definition&&sources.ids.every(id=>ids.includes(id))){
+      await verifyManifest(sources);return {...existing,mode,imported:0};
+    }
     const {createBoundedRunner}=require('./job-history-bounded-runner');let p;
     try{
       p=await createBoundedRunner();

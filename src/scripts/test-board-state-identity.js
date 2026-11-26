@@ -143,6 +143,9 @@ async function testBatchResume() {
     };
     await write("data/catalogs/crawl/crawl-queue.json", rows);
     await write("data/config/job-titles.md", "# Titles\n- Technical Writer\n");
+    for (const file of require("../lib/work-arrangement").referenceFiles) {
+      await fs.copyFile(fromRoot(file), path.join(root, file));
+    }
     const outputs = getOutputPaths(path.join(root, "batches/resume"));
     await write(path.relative(root, outputs.fetchLogJson), logs);
     await write(path.relative(root, outputs.publicFeedJson), []);

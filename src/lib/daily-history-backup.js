@@ -43,6 +43,7 @@ async function inputs(project, database, source) {
     'metadata/accepted-operation.json': database + '.history-operation.json',
     ...Object.fromEntries(Object.entries(companions(database)).map(([k, v]) => ['metadata/' + k, v])),
     'runtime/package.json': path.join(project, 'package.json'), 'runtime/package-lock.json': path.join(project, 'package-lock.json') };
+  for (const name of require('./work-arrangement').referenceFiles) single['runtime/' + name] = path.join(project, name);
   for (const [name, from] of Object.entries(single)) {
     await regular(from); selected.push({ path: name, from, bytes: (await fs.stat(from)).size, sha256: await fileHash(from) });
   }

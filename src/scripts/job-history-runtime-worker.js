@@ -3,18 +3,20 @@ const path=require('node:path');
 const {openRead,detect,manifest,verifyManifest}=require('../lib/job-history-runtime');
 const {query,summary}=require('../lib/jobs-history');
 const {validate}=require('../lib/job-history-prototype-files');
-const {auditMetrics}=require('../lib/historical-content-metrics');
+const {auditMetrics,definitionHash}=require('../lib/historical-content-metrics');
 const {FILES,q}=require('../lib/job-history-bounded-storage');
 if(typeof global.gc==='function')setInterval(()=>global.gc(),50).unref();
 let phase='start';
 async function main(){
   const [op,database,root,...extra]=process.argv.slice(2);
-  if(!['inspect','compare'].includes(op)||!database||!root||extra.length)throw new Error('Expected inspect DATABASE SOURCE or compare DATABASE CONTROL');
+  const allowPriorDefinition = op === 'inspect' && extra.length === 1 && extra[0] === '--allow-prior-definition';
+  if(!['inspect','compare'].includes(op)||!database||!root||(extra.length&&!allowPriorDefinition))throw new Error('Expected inspect DATABASE SOURCE or compare DATABASE CONTROL');
   if(op==='compare')return openRead(database,c=>require('../lib/job-history-parity').compareSql(c,root));
   const format=await detect(database),sources=await manifest(root);
   return openRead(database,async c=>{
-    if(format==='v2'){try{await validate(c);}catch(e){throw new Error('Structural audit: '+e.message,{cause:e});}}
-    else{const errors=await auditMetrics(c);if(errors.length)throw new Error(errors.join('\n'));}
+    if(format==='v2'){try{await validate(c,{allowPriorDefinition});}catch(e){throw new Error('Structural audit: '+e.message,{cause:e});}}
+    else{const errors=await auditMetrics(c,{allowPriorDefinition});if(errors.length)throw new Error(errors.join('\n'));}
+    const staleMetrics = (await query(c, `SELECT 1 FROM historical_content_metrics WHERE definition_hash <> ${q(definitionHash())} LIMIT 1`)).length > 0;
     phase='snapshot inventory';const ids=(await query(c,'SELECT snapshot_id FROM snapshots ORDER BY snapshot_id')).map(r=>r.snapshot_id);
     if(format==='v2')for(const id of ids){
       const metadata=JSON.parse((await query(c,`SELECT metadata FROM history_v2_snapshots WHERE snapshot_id=${q(id)}`))[0].metadata);
@@ -47,6 +49,10 @@ async function main(){
     for(const [file,v] of Object.entries(header_variants))if(v.length>1)warnings.push(`${file}: ${v.length} header variants (union by name)`);
     phase='summary';const result={format,...await summary(c),errors:[],warnings,header_variants,
       skipped_packages:sources.skipped,pending_snapshots:sources.ids.filter(id=>!ids.includes(id))};
+    if (staleMetrics) {
+      result.stale_metric_definition = true;
+      warnings.push('Saved historical metrics use an earlier definition. A history update recalculates them.');
+    }
     await verifyManifest(sources);return result;
   });
 }

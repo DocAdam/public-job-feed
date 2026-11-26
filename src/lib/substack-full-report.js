@@ -1,8 +1,8 @@
 const { normalizeCompanyKey } = require("./company-key");
-const { locate, plainDescription, sheetUrl } = require("./daily-jobs-review");
+const { plainDescription, sheetUrl } = require("./daily-jobs-review");
 const { jobKey } = require("./us-remote-daily-report");
 const { normalizeTitle } = require("./job-titles");
-const { hasExplicitInternationalLocation } = require("./international-remote-daily-report");
+const { hasInternationalLocation, locationPlaces } = require("./work-arrangement");
 
 function cleanText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
@@ -75,12 +75,9 @@ function displayCompanyName(row) {
 }
 
 function locationRegions(row) {
-  const places = locate(row.Location);
+  const places = locationPlaces(row);
   const us = places.some((place) => place.code === "US");
-  const international = hasExplicitInternationalLocation(row.Location) || places.some((place) => (
-    (place.code && place.code !== "US")
-    || ["Worldwide", "Europe", "Multiple regions", "Asia and Oceania", "Africa and Middle East"].includes(place.region)
-  ));
+  const international = hasInternationalLocation(row);
   const regions = [];
   if (us) regions.push("us");
   if (international) regions.push("international");

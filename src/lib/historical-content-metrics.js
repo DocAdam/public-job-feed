@@ -7,6 +7,7 @@ const { filterConfirmedUsRemote } = require('./us-remote-daily-report');
 const { titleCategories } = require('./title-category');
 const { parseRecordedTime } = require('./package-time');
 const { parseCsvRecords } = require('./csv');
+const { referenceFiles } = require('./work-arrangement');
 const q = value => `'${String(value).replace(/'/g, "''")}'`;
 const read = async (c, sql) => (await c.runAndReadAll(sql)).getRowObjectsJson();
 const object = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -19,7 +20,8 @@ const columns = {
   company_count:'INTEGER', catalog_slug_count:'INTEGER', ats_type_count:'INTEGER', weekly_baseline_snapshot_id:'VARCHAR', weekly_added:'INTEGER', weekly_removed:'INTEGER', weekly_net_change:'INTEGER', weekly_churn_count:'INTEGER', weekly_churn_rate:'DOUBLE',
 };
 function definitionHash() {
-  const names = ['historical-content-metrics.js','content-metrics.js','daily-jobs-review.js','title-category.js','job-titles.js','company-key.js','us-remote-daily-report.js','package-time.js'];
+  const names = ['historical-content-metrics.js','content-metrics.js','daily-jobs-review.js','title-category.js','job-titles.js','company-key.js','us-remote-daily-report.js','package-time.js','work-arrangement.js','public-job-url-overrides.js',
+    ...referenceFiles.map(file => '../../' + file)];
   return crypto.createHash('sha256').update(names.map(name => fs.readFileSync(path.join(__dirname,name))).join('\n')).digest('hex');
 }
 function weeklyBaseline(current, snapshots) {
@@ -35,7 +37,7 @@ function monthlyBaseline(current, snapshots) {
 function calculate(snapshot, good, details, baseline, baselineRows, exceptions) {
   const rows = enrich(good, details);
   const before = enrich(baselineRows || [], []);
-  const daily = buildContentMetrics({ rows, baseline:before, weekly:compareMembership(rows,before), roles:roleChanges(rows,before), remoteSummary:{us:filterConfirmedUsRemote(good).length,international:0,unique:0,overlap:[]} });
+  const daily = buildContentMetrics({ rows, baseline:before, weekly:compareMembership(rows,before), roles:roleChanges(rows,before), remoteSummary:{us:filterConfirmedUsRemote(good, details).length,international:0,unique:0,overlap:[]} });
   const metrics = { snapshot_id:snapshot.snapshot_id,observed_at:snapshot.observed_at,report_observed_at:snapshot.report_observed_at,time_source:snapshot.time_source,
     definition_hash:definitionHash(),raw_good_jobs:good.length,duplicate_export_rows:good.length-rows.length,unmatched_good_job_rows:exceptions.length,unmatched_good_jobs:enrich(exceptions,[]).length,good_jobs:rows.length,
     explicit_us_remote_jobs:daily.remoteAvailability.us,searchable_jobs:daily.textCoverage.searchable,searchable_text_coverage:daily.textCoverage.share,
@@ -88,11 +90,15 @@ async function refreshMetrics(c) {
   }
   return refreshed;
 }
-async function auditMetrics(c) {
+async function auditMetrics(c, { allowPriorDefinition = false } = {}) {
   const snapshots=await metricSnapshots(c),metrics=await read(c,'SELECT * FROM historical_content_metrics'),roles=await read(c,'SELECT * FROM historical_role_metrics');
+  const version = definitionHash();
+  const savedVersions = new Set(metrics.map(record => record.definition_hash));
+  const validPriorDefinition = allowPriorDefinition && savedVersions.size === 1 &&
+    /^[a-f0-9]{64}$/.test([...savedVersions][0]);
   const errors=[];if(metrics.length!==snapshots.length)errors.push('Historical metric snapshot count mismatch');
   for(const s of snapshots){const m=metrics.find(r=>r.snapshot_id===s.snapshot_id),r=roles.filter(r=>r.snapshot_id===s.snapshot_id);
-    if(!m || m.definition_hash!==definitionHash() || m.raw_good_jobs!==s.good_job_count || m.raw_good_jobs!==m.good_jobs+m.duplicate_export_rows || m.unmatched_good_job_rows!==s.unmatched_good_job_count || m.weekly_baseline_snapshot_id!==(weeklyBaseline(s,snapshots)?.snapshot_id||null) || r.length!==titleCategories.length || r.reduce((n,r)=>n+r.job_count,0)!==m.good_jobs)errors.push(`${s.snapshot_id}: historical metric integrity mismatch`);
+    if(!m || (!validPriorDefinition && m.definition_hash!==version) || m.raw_good_jobs!==s.good_job_count || m.raw_good_jobs!==m.good_jobs+m.duplicate_export_rows || m.unmatched_good_job_rows!==s.unmatched_good_job_count || m.weekly_baseline_snapshot_id!==(weeklyBaseline(s,snapshots)?.snapshot_id||null) || r.length!==titleCategories.length || r.reduce((n,r)=>n+r.job_count,0)!==m.good_jobs)errors.push(`${s.snapshot_id}: historical metric integrity mismatch`);
   }
   if(roles.some(r=>!snapshots.some(s=>s.snapshot_id===r.snapshot_id)))errors.push('Orphan historical role metric');
   return errors;

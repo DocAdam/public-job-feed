@@ -36,7 +36,7 @@ function enrichJobRecord(rawJob, context, options = {}) {
   // Set raw fields
   enriched.RawJobId = rawJob.RawJobId || "";
   enriched.RawJobURL = rawJob.RawJobURL || rawJob.URL || "";
-  enriched.RawLocation = rawJob.Location || rawJob.RawLocation || "";
+  enriched.RawLocation = rawJob.RawLocation ?? rawJob.Location ?? "";
   enriched.RawDepartment = rawJob.Department || "";
 
   // Set normalized fields with defaults
@@ -55,7 +55,7 @@ function enrichJobRecord(rawJob, context, options = {}) {
   Object.assign(enriched, salaryResult);
 
   // Run work arrangement detection
-  const workArrangement = detectWorkArrangement(rawJob);
+  const workArrangement = detectWorkArrangement(rawJob, {}, { ats: rawJob.ATS || context.ats });
   Object.assign(enriched, workArrangement);
 
   // Run title matching if watchlist provided

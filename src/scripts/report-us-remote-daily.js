@@ -4,6 +4,7 @@ const {
   buildMarkdown,
   compareRows,
   readJobCsv,
+  readJobDetails,
   resolveSnapshots,
 } = require("../lib/us-remote-daily-report");
 
@@ -26,8 +27,10 @@ async function main() {
   const currentArg = optionValue(argv, "--current");
   const previousArg = optionValue(argv, "--previous");
   const { current, previous } = await resolveSnapshots(packageRoot, currentArg, previousArg);
-  const [currentCsv, previousCsv] = await Promise.all([readJobCsv(current), readJobCsv(previous)]);
-  const comparison = compareRows(currentCsv.rows, previousCsv.rows);
+  const [currentCsv, previousCsv, details, previousDetails] = await Promise.all([
+    readJobCsv(current), readJobCsv(previous), readJobDetails(current), readJobDetails(previous),
+  ]);
+  const comparison = compareRows(currentCsv.rows, previousCsv.rows, { details, previousDetails });
   const generatedAt = new Date().toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
   const output = {
     GeneratedAt: generatedAt,
@@ -35,7 +38,7 @@ async function main() {
     PreviousSnapshot: path.basename(previous),
     CurrentCsv: relativePath(currentCsv.filePath),
     PreviousCsv: relativePath(previousCsv.filePath),
-    Filter: "Work Arrangement exactly Remote plus explicit US, U.S., USA, or United States location marker.",
+    Filter: "Remote postings with positive US eligibility from the shared location rules.",
     Counts: {
       Current: comparison.current.length,
       Previous: comparison.previous.length,

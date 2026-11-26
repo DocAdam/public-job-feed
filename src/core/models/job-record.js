@@ -39,10 +39,12 @@ const defaultEmptyRecord = {
   SalaryText: "",
   SalaryReviewReason: "No salary range detected",
 
+  WorkArrangement: "Unknown",
   RemoteStatus: "Unknown",
   RemoteSignal: "",
   RemoteConfidence: "none",
   LocationCountrySignal: "",
+  LocationMetadata: null,
   USRemoteEligible: "unknown",
   LocationRisk: "UNKNOWN",
   LocationReviewReason: "Insufficient location/work arrangement signal",

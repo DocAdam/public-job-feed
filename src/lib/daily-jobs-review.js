@@ -8,51 +8,8 @@ const md = value => text(value).replace(/[\\`*_[\]<>|]/g, '\\$&');
 const unique = rows => [...new Map(rows.map(row => [jobKey(row), row])).values()];
 const company = row => normalizeCompanyKey(row.Company) || jobKey(row);
 const companyCount = rows => new Set(rows.map(company)).size;
-const regions = {
-  Americas: 'US CA MX AR BO BR CL CO CR CU DO EC GT HN JM NI PA PE PR PY SV UY VE',
-  Europe: 'AL AT BA BE BG BY CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LT LU LV MD ME MK MT NL NO PL PT RO RS RU SE SI SK UA',
-  'Asia and Oceania': 'AF AM AU AZ BD BN BT CN FJ GE HK ID IN JP KG KH KZ LA LK MM MN MO MY NP NZ PH PK SG TH TJ TL TM TW UZ VN VU WS KR',
-  'Africa and Middle East': 'AE AO BF BH BI BJ BW CD CF CG CI CM CV DJ DZ EG ER ET GA GH GM GN GQ GW IL IQ IR JO KE KM KW LB LR LS LY MA MG ML MR MU MW MZ NA NE NG OM PS QA RW SA SC SD SL SN SO SS ST SZ TD TG TN TR TZ UG YE ZA ZM ZW',
-};
-const displayNames = new Intl.DisplayNames(['en'], { type: 'region' });
-const countries = Object.entries(regions).flatMap(([region, codes]) => codes.split(' ').map(code => ({ code, region, name: displayNames.of(code) })));
-const aliases = { US: ['USA', 'U.S.', 'US'], GB: ['UK', 'U.K.', 'Great Britain'], CZ: ['Czech Republic'], KR: ['South Korea'], TR: ['Turkey'], AE: ['UAE'], VN: ['Viet Nam'] };
-const cityRules = [
-  ['US', /\b(?:New York|San Francisco|Los Angeles|Chicago|Seattle|Boston|Washington,? DC|California|Virginia|Massachusetts|Texas|Missouri)\b/i],
-  ['GB', /\b(?:London|Edinburgh|Manchester|Bristol)\b/i],
-  ['CA', /\b(?:Toronto|Montreal|Vancouver|Ottawa|Ontario|Quebec|British Columbia)\b/i],
-  ['IN', /\b(?:Bangalore|Bengaluru|Hyderabad|Pune|Mumbai|New Delhi|Chennai|Gurugram|Noida)\b/i],
-  ['SE', /\bStockholm\b/i], ['DE', /\b(?:Berlin|Munich|Hamburg)\b/i], ['NL', /\bAmsterdam\b/i],
-  ['AU', /\b(?:Sydney|Melbourne|Brisbane)\b/i], ['FR', /\bParis\b/i],
-];
-function contains(value, marker) {
-  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|[^a-z])${escaped}(?=$|[^a-z])`, 'i').test(value);
-}
-function locate(value) {
-  const location = text(value);
-  // Truncated grouped text must never be treated as a complete country list.
-  if (/\+\d+ more/.test(location)) return [{ region: 'Needs location review', name: 'Incomplete location list' }];
-  if (/\b(worldwide|anywhere in the world)\b/i.test(location)) return [{ region: 'Worldwide', name: 'Worldwide (source label)' }];
-  const hits = countries.filter(c => [c.name, ...(aliases[c.code] || [])].some(name => contains(location, name)));
-  for (const [code, pattern] of cityRules) {
-    if (pattern.test(location) && !hits.some(c => c.code === code)) hits.push({ ...countries.find(c => c.code === code), inferred: true });
-  }
-  if (hits.length) {
-    if (/\b(Europe|European Union)\b/i.test(location)) hits.push({ region: 'Europe', name: 'Europe / EU (country not specified)' });
-    return hits;
-  }
-  if (/\bUS-[A-Z]{2}\b|,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|IA|ID|IL|IN|KS|KY|LA|MA|MD|ME|MI|MN|MO|MS|MT|NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VA|VT|WA|WI|WV|WY)(?:\s|,|$)/.test(location)) return [{ ...countries.find(c => c.code === 'US'), inferred: true }];
-  for (const [pattern, region, name] of [
-    [/\b(Europe|European Union)\b/i, 'Europe', 'Europe / EU (country not specified)'],
-    [/\b(LATAM|Latin America)\b/i, 'Americas', 'Latin America (country not specified)'],
-    [/\b(APAC|Asia Pacific)\b/i, 'Asia and Oceania', 'APAC (country not specified)'],
-    [/\bEMEA\b/i, 'Multiple regions', 'EMEA (country not specified)'],
-    [/\bAfrica\b/i, 'Africa and Middle East', 'Africa (country not specified)'],
-    [/\bMiddle East\b/i, 'Africa and Middle East', 'Middle East (country not specified)'],
-  ]) if (pattern.test(location)) return [{ region, name }];
-  return [{ region: 'Needs location review', name: 'Country not resolved' }];
-}
+const { countries, regions, locationPlaces, createReportLocationLookup, isIncompleteLocation } = require("./work-arrangement");
+const locate = (value) => locationPlaces({ Location: value });
 function plainDescription(value) {
   return text(String(value || '').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'"));
 }
@@ -76,15 +33,17 @@ function matchTopics(rows, definitions = topics) {
   return definitions.map(([label, regex]) => ({ label, regex, rows: rows.filter(row => regex.test(row.description)) }));
 }
 function enrich(rows, details) {
-  const byUrl = new Map(details.map(row => [jobKey({ 'Apply Link': row.URL }), row]));
+  const lookup = createReportLocationLookup(details);
   return unique(rows).map((row, index) => {
-    const urls = [row['Apply Link'], ...(String(row['Additional Apply Links'] || '').match(/https?:\/\/[^\s|]+/g) || [])];
-    const sources = urls.map(url => byUrl.get(jobKey({ 'Apply Link': url }))).filter(Boolean);
-    const locations = /\+\d+ more/.test(row.Location) && sources.length === urls.length
+    const { sources, primary, complete } = lookup(row);
+    const locations = isIncompleteLocation(row.Location) && complete
       ? [...new Set(sources.map(r => text(r.Location)).filter(Boolean))].join(' | ') : row.Location;
+    const places = complete && sources.every(source => source.Location || source.LocationMetadata)
+      ? [...new Map(sources.flatMap(locationPlaces).map(place => [place.code || place.name, place])).values()]
+      : locationPlaces({ ...row, Location: locations });
     return { ...row, id: `job-${index + 1}`, category: categorizeTitle(row.Title), sources,
-      places: locate(locations), fullLocation: locations,
-      description: plainDescription(byUrl.get(jobKey(row))?.Description),
+      places, fullLocation: locations,
+      description: plainDescription(primary?.Description),
     };
   });
 }

@@ -514,16 +514,16 @@ async function main() {
     { ...context, ats: "lever" },
     []
   );
-  const leverControlStatus = leverControl.RemoteStatus === "Remote" ? "PASS" : "FAIL";
+  const leverControlStatus = leverControl.RemoteStatus === "Onsite" ? "PASS" : "FAIL";
   result.Results.push({
-    Name: "non-Greenhouse provider behavior is unchanged",
+    Name: "Lever remote denial does not count as positive remote evidence",
     Status: leverControlStatus,
     RemoteStatus: leverControl.RemoteStatus,
     RemoteSignal: leverControl.RemoteSignal,
-    ExpectedRemoteStatus: "Remote",
+    ExpectedRemoteStatus: "Onsite",
   });
   if (leverControlStatus === "FAIL") {
-    result.Failures.push(`non-Greenhouse provider behavior is unchanged: expected RemoteStatus Remote, got ${leverControl.RemoteStatus}`);
+    result.Failures.push(`Lever remote denial: expected RemoteStatus Onsite, got ${leverControl.RemoteStatus}`);
   }
 
   result.Status = result.Failures.length ? "FAIL" : "PASS";

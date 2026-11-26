@@ -26,6 +26,10 @@ async function main() {
     await fs.mkdir(project);
     for (const folder of ['src', 'launchers']) await fs.cp(path.join(original, folder), path.join(project, folder), { recursive: true });
     for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(original, name), path.join(project, name));
+    await fs.mkdir(path.join(project, 'data/config'), { recursive: true });
+    for (const file of require('../lib/work-arrangement').referenceFiles) {
+      await fs.copyFile(path.join(original, file), path.join(project, file));
+    }
     await fs.symlink(path.join(original, 'node_modules'), path.join(project, 'node_modules'));
     await fs.mkdir(reports, { recursive: true });
     await fs.writeFile(path.join(reports, 'refresh-run.json'), JSON.stringify({ RunId: 'fixture', Status: 'RUNNING' }));

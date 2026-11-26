@@ -1,6 +1,7 @@
 const { displayEmploymentType } = require("./employment-type");
 const { categorizeTitle } = require("./title-category");
 const { getPublicJobUrl } = require("./public-job-url-overrides");
+const { readWorkArrangement } = require("./work-arrangement");
 
 const SIMPLE_PUBLIC_HEADERS = [
   "Title",
@@ -194,7 +195,7 @@ function buildSimplePublicRow(row, reportRunDate) {
     "Fit Tier": row.WriterFitTier || "",
     "Why It Matched": buildWhyItMatched(row),
     "Role Type": buildRoleType(row),
-    "Work Arrangement": row.RemoteStatus || "",
+    "Work Arrangement": readWorkArrangement(row),
     Salary: row.SalaryText || "",
     "Posted Date": formatUtcDate(row.DatePosted),
     "Age (Days)": getAgeDays(row.DatePosted, reportRunDate),

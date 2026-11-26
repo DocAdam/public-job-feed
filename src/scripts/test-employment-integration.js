@@ -26,6 +26,9 @@ async function main() {
     await fs.copyFile(fromRoot("package.json"), path.join(project, "package.json"));
     await fs.mkdir(path.join(project, "data/config"), { recursive: true });
     await fs.copyFile(fromRoot("data/config/job-titles.md"), path.join(project, "data/config/job-titles.md"));
+    for (const file of require("../lib/work-arrangement").referenceFiles) {
+      await fs.copyFile(fromRoot(file), path.join(project, file));
+    }
     await fs.cp(fromRoot("test"), path.join(project, "test"), { recursive: true });
     const guard = path.join(temp, "no-network.cjs");
     await fs.writeFile(guard, 'globalThis.fetch = async () => { throw new Error("Network is disabled in the employment integration test"); };\n');
@@ -80,7 +83,7 @@ async function main() {
     const historyRoot = path.join(temp, "snapshots");
     const oldDir = path.join(historyRoot, "20261023-1200"), newDir = path.join(historyRoot, "20261024-1200");
     await fs.mkdir(oldDir, { recursive: true }); await fs.mkdir(newDir);
-    const oldHeaders = publicFeedHeaders.filter(k => !EMPLOYMENT_FIELDS.includes(k));
+    const oldHeaders = publicFeedHeaders.filter(k => ![...EMPLOYMENT_FIELDS, "LocationCountrySignal", "LocationMetadata"].includes(k));
     await fs.writeFile(path.join(oldDir, "03_top_matches_full.csv"), rowsToCsv(oldHeaders, exportRows));
     await fs.writeFile(path.join(oldDir, "01_good_documentation_jobs.csv"), rowsToCsv(publicCsv.headers.slice(0, -1), publicCsv.rows));
     await json(path.join(oldDir, "gsheet-package-manifest.json"), [{ FileName: "01_good_documentation_jobs.csv", OutputPath: path.join(oldDir, "01_good_documentation_jobs.csv") }]);
@@ -95,12 +98,23 @@ async function main() {
       const audit = await build("audit", options); assert.equal(audit.errors.length, 0);
       const instance = await DuckDBInstance.create(database, { access_mode: "READ_ONLY" }), connection = await instance.connect();
       try {
-        const historyRows = await query(connection, "SELECT snapshot_id, employment_type_evidence FROM posting_observations ORDER BY snapshot_id");
+        const historyRows = await query(connection, "SELECT snapshot_id, employment_type_evidence, location_metadata FROM posting_observations ORDER BY snapshot_id");
         assert.equal(historyRows.length, 36);
         assert.ok(historyRows.filter(r => r.snapshot_id === "20261023-1200").every(r => r.employment_type_evidence === null));
         const newRows = historyRows.filter(r => r.snapshot_id === "20261024-1200");
         assert.equal(newRows.length, 18); assert.ok(newRows.every(r => Array.isArray(JSON.parse(r.employment_type_evidence))));
+        assert.ok(historyRows.filter(r => r.snapshot_id === "20261023-1200").every(r => r.location_metadata === null));
+        assert.ok(newRows.every(r => JSON.parse(r.location_metadata).version === 1));
       } finally { connection.closeSync(); instance.closeSync(); }
+      if (kind === "v2") {
+        const previous = await DuckDBInstance.create(database), writer = await previous.connect();
+        try {
+          await writer.run("UPDATE historical_content_metrics SET definition_hash = repeat('a', 64)");
+        } finally { writer.closeSync(); previous.closeSync(); }
+        assert.equal((await build("audit", options)).stale_metric_definition, true);
+        assert.equal((await build("update", options)).imported, 0);
+        assert.equal((await build("audit", options)).stale_metric_definition, undefined);
+      }
     }
     const latestCopy = path.join(temp, "latest");
     await fs.cp(out, latestCopy, { recursive: true });

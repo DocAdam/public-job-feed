@@ -95,6 +95,49 @@ The pipeline adds review aids after normalization. Common groups include:
 These values are not claims made by the employer. Use them for filtering and
 review, then confirm important details on the public application page.
 
+### Work arrangement and location
+
+`src/lib/jobs-normalize.js` maps source fields into the feed record. Ashby
+supplies `location`, `secondaryLocations`, `workplaceType`, `isRemote`, and
+address countries. Lever supplies `categories.location`,
+`categories.allLocations`, `country`, and `workplaceType`. Greenhouse
+supplies `location.name` or `location` and the posting text. Workday supplies
+`locationsText`, `locations`, or `location`. BambooHR supplies `location`,
+`atsLocation`, `locationName`, or `locationLabel`. The iCIMS scraper reads the
+labeled Location and Telecommute fields when present. TalentBrew and approved
+direct-employer pages supply the location address from `JobPosting` data.
+
+`src/lib/work-arrangement.js` splits location clauses on semicolons, pipes,
+and slashes. It extracts arrangement labels first and resolves the remaining
+text against local reference maps. It keeps the display string and makes
+`LocationMetadata` available in the detailed feed. Each clause retains its
+source text, arrangement labels, and supported geographic scope. The detailed
+CSV carries this metadata as JSON text.
+
+A recognized structured workplace type takes precedence over posting text.
+When text alone lists both Hybrid and Remote, the flat arrangement is Hybrid.
+Both labels remain in their original clauses. Plain `Remote` has global
+scope and unknown US eligibility. A country or macro-region alone does not
+establish onsite work. `Remote (US)` and `Remote - United States` both give
+positive US eligibility. A disagreement between explicit address countries
+and posting countries leaves remote eligibility unknown.
+
+The batch and streaming US-remote slices and daily reports use the same
+eligibility rule. The reports use linked detailed rows when available,
+including separate application links in grouped Sheet rows. When only older
+display fields are available, the reports use the shared parser on those
+fields. The 16-column Sheet and Job Finder JSON keep their existing fields.
+DuckDB history v2 layout 3 can read old and new detailed headers. Its next
+history update can recalculate derived metrics from saved rows.
+
+The JSON files in `data/config/` contain ISO alpha-2 country codes, selected
+ISO 3166-2 subdivision codes, and selected GeoNames city records. The current
+subdivision reference covers the US, Canada, Australia, the UK, and India.
+The city reference is a subset of the GeoNames `cities15000` extract. GeoNames
+data is available under CC BY 4.0. See [GeoNames data exports](https://www.geonames.org/export),
+[ISO 3166](https://www.iso.org/iso-3166-country-codes.html), and
+[Debian iso-codes](https://salsa.debian.org/iso-codes-team/iso-codes).
+
 ## Choose an output
 
 | Need | Use |

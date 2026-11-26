@@ -45,7 +45,7 @@ async function codeManifest(){
     if(e.isDirectory())await walk(file);else if(e.isFile())files[path.relative(REPO,file)]=await fileHash(file);
   }}
   await walk(path.join(REPO,'src'));
-  for(const name of ['package.json','package-lock.json'])files[name]=await fileHash(path.join(REPO,name));return files;
+  for(const name of ['package.json','package-lock.json',...require('./work-arrangement').referenceFiles])files[name]=await fileHash(path.join(REPO,name));return files;
 }
 async function diskGuard(database,{maxWorkingBytes=16*GiB,minFreeBytes=32*GiB,additionalPaths=[]}={}){
   if(maxWorkingBytes>16*GiB||minFreeBytes<32*GiB||!Number.isSafeInteger(maxWorkingBytes)||!Number.isSafeInteger(minFreeBytes))throw new Error('Resource limits cannot be increased');
@@ -103,7 +103,7 @@ async function replaceHistory({database,candidate,root,sources,oldHash,newHash,c
   await regular(loc.directory,{missing:true});await fs.mkdir(path.dirname(loc.directory),{recursive:true});await fs.mkdir(loc.directory);
   const j={version:1,id,database,root,kind,state:'preparing',oldHash,newHash:await fileHash(candidate),sources,companions:{},code:await codeManifest(),runtime:{node:process.version,duckdb:require('@duckdb/node-api/package.json').version},created_at:new Date().toISOString()};
   // All destination paths are derived locally; the journal never supplies paths.
-  if(oldHash){if(await copyChecked(database,loc.backup)!==oldHash)throw new Error('Live backup differs');await runtime.inspect(loc.backup,root);}
+  if(oldHash){if(await copyChecked(database,loc.backup)!==oldHash)throw new Error('Live backup differs');await runtime.inspect(loc.backup,root,{allowPriorDefinition:kind==='update'});}
   await at('backup');
   for(const [name,file] of Object.entries(targets)){
     const present=await exists(file),saved=path.join(loc.directory,'before-'+name);
@@ -185,7 +185,7 @@ async function recoverHistory(database,{rollback=false,at=async()=>{}}={}){
     for(const [name,file] of Object.entries(targets)){
       const entry=j.companions[name];if(entry.present)await writeAtomic(file,await fs.readFile(path.join(loc.directory,'before-'+name)));else if(await exists(file)){await fs.unlink(file);await syncDirectory(path.dirname(file));}
     }
-    if(j.oldHash){if(await fileHash(database)!==j.oldHash)throw new Error('Restored hash differs');await runtime.inspect(database,j.root);}
+    if(j.oldHash){if(await fileHash(database)!==j.oldHash)throw new Error('Restored hash differs');await runtime.inspect(database,j.root,{allowPriorDefinition:true});}
     j.state='rolled_back';await writeAtomic(journalPath(database),JSON.stringify(j));await writeAtomic(path.join(loc.directory,'manifest.json'),JSON.stringify(j,null,2));
     return {state:'rolled_back',generation:j.id};
   },{recovery:true});

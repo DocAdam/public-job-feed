@@ -4,6 +4,7 @@ const {
   buildMarkdown,
   compareRows,
   readJobCsv,
+  readJobDetails,
   resolveSnapshots,
 } = require("../lib/international-remote-daily-report");
 
@@ -26,8 +27,10 @@ async function main() {
   const currentArg = optionValue(argv, "--current");
   const previousArg = optionValue(argv, "--previous");
   const { current, previous } = await resolveSnapshots(packageRoot, currentArg, previousArg);
-  const [currentCsv, previousCsv] = await Promise.all([readJobCsv(current), readJobCsv(previous)]);
-  const comparison = compareRows(currentCsv.rows, previousCsv.rows);
+  const [currentCsv, previousCsv, details, previousDetails] = await Promise.all([
+    readJobCsv(current), readJobCsv(previous), readJobDetails(current), readJobDetails(previous),
+  ]);
+  const comparison = compareRows(currentCsv.rows, previousCsv.rows, { details, previousDetails });
   const generatedAt = new Date().toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
   const output = {
     GeneratedAt: generatedAt,

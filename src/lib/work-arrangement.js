@@ -18,8 +18,6 @@ function getRemoteSignal(text) {
   const signals = [];
 
   if (/\bremote\b/.test(text)) signals.push("remote");
-  if (/\bremote\s*[-,]?\s*(us|u\.s\.|usa|united states)\b/.test(text)) signals.push("remote us");
-  if (/\banywhere in (the )?(us|u\.s\.|usa|united states)\b/.test(text)) signals.push("anywhere in the us");
   if (/\bdistributed (team|company|workforce|organization|org)\b/.test(text)) signals.push("distributed");
   if (/\bwork from home\b|\bwork-from-home\b/.test(text)) signals.push("work from home");
   if (/\bhybrid\b/.test(text)) signals.push("hybrid");
@@ -169,157 +167,235 @@ function getGreenhouseRoleEvidence(job) {
   };
 }
 
-function removeGreenhouseRemoteNegations(text) {
+function removeRemoteNegations(text) {
   return greenhouseRemoteNegationPatterns.reduce(
     (result, pattern) => result.replace(new RegExp(pattern.source, "gi"), " "),
     text
   );
 }
 
-function getCountrySignal(text, remoteSignals) {
-  const signals = [];
+const referenceFiles = [
+  "work-arrangement-aliases", "location-aliases", "location-countries", "location-subdivisions", "location-cities",
+].map((file) => "data/config/" + file + ".json");
+const [arrangementAliases, locationAliases, { countries: countryReference },
+  { subdivisions: subdivisionReference }, { cities: cityReference }] = referenceFiles.map((file) => require("../../" + file));
+const { getPublicJobUrl } = require("./public-job-url-overrides");
 
-  if (/\bunited states\b|\bu\.s\.\b|\busa\b/.test(text)) signals.push("United States");
-  if (remoteSignals.includes("remote us") || remoteSignals.includes("anywhere in the us")) {
-    signals.push("United States");
-  }
-  if (/\bnorth america\b/.test(text)) signals.push("North America");
-  if (/\bamericas\b/.test(text)) signals.push("Americas");
-  if (/\bcanada\b/.test(text)) signals.push("Canada");
-  if (/\bunited kingdom\b|\buk\b/.test(text)) signals.push("United Kingdom");
-  if (/\beurope\b|\beu\b|\bemea\b/.test(text)) signals.push("Europe/EMEA");
-  if (/\bindia\b|\bbengaluru\b|\bbangalore\b|\bdelhi\b|\bmumbai\b/.test(text)) signals.push("India");
-  if (/\baustralia\b|\bnew zealand\b|\bapac\b|\bsingapore\b|\bjapan\b/.test(text)) signals.push("APAC");
+const unique = (values) => [...new Set(values.filter(Boolean))];
+const geographyKey = (value) => normalizeText(value).normalize("NFKD")
+  .replace(/\p{M}/gu, "").replace(/\./g, "").replace(/[–—]/g, "-");
+const countries = countryReference.map(([code, , name, region]) => ({ code, name, region }));
+const countryByCode = new Map(countries.map((country) => [country.code, country]));
+const regions = Object.fromEntries(unique(countries.map(({ region }) => region)).map((region) => [
+  region, countries.filter((country) => country.region === region).map(({ code }) => code).join(" "),
+]));
+const countryLookup = new Map(countryReference.flatMap(([code, alpha3, name]) =>
+  [code, alpha3, name, ...(locationAliases.countries[code] || [])].map((alias) => [geographyKey(alias), code])
+));
+const subdivisionLookup = new Map(subdivisionReference.map(([code]) => [geographyKey(code), code]));
+const subdivisionNames = new Map(subdivisionReference.map(([code, name]) => [geographyKey(name), code]));
+const cityLookup = new Map(cityReference.flatMap(([id, name, countryCode, subdivisionCode, sourceName]) =>
+  unique([name, sourceName, ...(locationAliases.cities[id] || [])]).map((alias) => [
+    geographyKey(alias), { id, name, countryCode, subdivisionCode },
+  ])
+));
+const macroRegions = locationAliases.macroRegions;
+const macroLookup = new Map(Object.entries(macroRegions).flatMap(([code, region]) =>
+  region.aliases.map((alias) => [geographyKey(alias), code])
+));
+const globalLookup = new Set(locationAliases.global.map(geographyKey));
+const arrangementLookup = new Map(Object.entries(arrangementAliases).flatMap(([arrangement, aliases]) =>
+  aliases.map((alias) => [normalizeText(alias), arrangement])
+));
+const arrangementPattern = new RegExp(
+  "(?<![\\p{L}\\p{N}])(" + [...arrangementLookup.keys()].sort((a, b) => b.length - a.length)
+    .map(RegExp.escape).join("|") + ")(?![\\p{L}\\p{N}])",
+  "giu"
+);
+const arrangementPriority = ["Hybrid", "Remote", "Onsite", "Unknown"];
 
-  return Array.from(new Set(signals));
+function preferredArrangement(values) {
+  return arrangementPriority.find((arrangement) => values.includes(arrangement));
 }
 
-function addUniqueSignals(...signalGroups) {
-  return Array.from(new Set(signalGroups.flat().filter(Boolean)));
+function extractArrangement(rawText) {
+  const arrangements = [];
+  const geographyText = removeRemoteNegations(rawText).replace(arrangementPattern, (alias) => {
+    arrangements.push(arrangementLookup.get(normalizeText(alias)));
+    return " ";
+  })
+    .replace(/^\s*(?:anywhere in|within|based in|in)\s+(?:the\s+)?/i, "")
+    .replace(/^[\s,():–—-]+|[\s,():–—-]+$/g, "")
+    .trim();
+  return { rawText, geographyText, arrangements: unique(arrangements) };
 }
 
-function getAshbyLocationCountrySignals(job) {
-  const location = normalizeText(job.Location || job.RawLocation);
-  const signals = getCountrySignal(location, getRemoteSignal(location));
-
-  if (/(^|[^a-z0-9])us([^a-z0-9]|$)/.test(location)) {
-    signals.push("United States");
-  }
-
-  if (/\bgermany\b/.test(location)) {
-    signals.push("Germany");
-  }
-
-  if (
-    /,\s*(al|ak|az|ar|ca|co|ct|de|fl|ga|hi|id|il|in|ia|ks|ky|la|me|md|ma|mi|mn|ms|mo|mt|ne|nv|nh|nj|nm|ny|nc|nd|oh|ok|or|pa|ri|sc|sd|tn|tx|ut|vt|va|wa|wv|wi|wy|dc)\b/.test(location)
-  ) {
-    signals.push("United States");
-  }
-
-  if (/,\s*(ab|bc|mb|nb|nl|ns|nt|nu|on|pe|qc|sk|yt)\b/.test(location)) {
-    signals.push("Canada");
-  }
-
-  return addUniqueSignals(signals);
+function findCountry(part, { allowLowercaseCodes = false } = {}) {
+  const key = geographyKey(part);
+  if (/^[a-z]{2,3}$/.test(key) && !allowLowercaseCodes &&
+      !/^[A-Z.]{2,5}$/.test(part) && !["us", "usa", "uk"].includes(key)) return undefined;
+  return countryLookup.get(key);
 }
 
-function getStructuredCountrySignals(addressCountries) {
-  const values = Array.isArray(addressCountries) ? addressCountries : [addressCountries];
-  const signals = [];
+function findSubdivision(part, index, parts, explicitCountries, city) {
+  const key = geographyKey(part);
+  const exact = subdivisionLookup.get(key) || (!city || index > 0 ? subdivisionNames.get(key) : undefined);
+  if (exact && (!explicitCountries.size || explicitCountries.has(exact.slice(0, 2)))) return exact;
+  if (index === 0 || !/^[A-Z]{2,3}$/.test(part)) return undefined;
 
-  for (const value of values) {
-    for (const rawPart of cleanText(value).split(/\s*(?:\||;|\/)\s*/)) {
-      const part = cleanText(rawPart);
-      const normalized = normalizeText(part).replace(/\./g, "");
-      if (!normalized) continue;
+  const qualifiers = [...explicitCountries];
+  if (qualifiers.length) {
+    return qualifiers.map((code) => subdivisionLookup.get(code.toLowerCase() + "-" + key)).find(Boolean);
+  }
 
-      if (["us", "usa", "united states", "united states of america"].includes(normalized)) {
-        signals.push("United States");
-      } else if (["ca", "canada"].includes(normalized)) {
-        signals.push("Canada");
-      } else if (["uk", "gb", "gbr", "united kingdom"].includes(normalized)) {
-        signals.push("United Kingdom");
-      } else if (["eu", "europe", "european union", "emea"].includes(normalized)) {
-        signals.push("Europe/EMEA");
-      } else if (["de", "deu", "germany"].includes(normalized)) {
-        signals.push("Germany");
-      } else if (["au", "aus", "australia"].includes(normalized)) {
-        signals.push("APAC");
-      } else if (["in", "ind", "india"].includes(normalized)) {
-        signals.push("India");
-      } else {
-        signals.push(part);
-      }
+  // A bare suffix in a city/state pair is useful only with known context.
+  // US and Canadian postal suffixes are mutually exclusive in this reference.
+  const candidates = [city?.countryCode, "US", "CA"].filter(Boolean);
+  if (parts.length > 1) {
+    return candidates.map((code) => subdivisionLookup.get(code.toLowerCase() + "-" + key)).find(Boolean);
+  }
+  return undefined;
+}
+
+function resolveLocationClause(clause) {
+  const { geographyText, arrangements } = clause;
+  const encoded = geographyText.match(/^([A-Z]{2,3})-([A-Z0-9]{1,3})-(.+)$/);
+  const encodedCountry = encoded && findCountry(encoded[1]);
+  const encodedSubdivision = encodedCountry && subdivisionLookup.get(geographyKey(encodedCountry + "-" + encoded[2]));
+  const parts = (encodedSubdivision ? [encoded[3], encodedSubdivision, encodedCountry] : geographyText.split(/[,()]+/))
+    .map(cleanText).filter(Boolean);
+  const explicitCountryCodes = new Set();
+  const subdivisionCodes = new Set();
+  const macroRegionCodes = new Set();
+  let explicitGlobal = false;
+  let city = parts.map((part) => findCountry(part) ? undefined : cityLookup.get(geographyKey(part))).find(Boolean);
+
+  for (const [index, part] of parts.entries()) {
+    const code = findCountry(part);
+    const key = geographyKey(part);
+    if (globalLookup.has(key)) explicitGlobal = true;
+    if (macroLookup.has(key)) macroRegionCodes.add(macroLookup.get(key));
+    if (subdivisionLookup.has(key)) {
+      explicitCountryCodes.add(subdivisionLookup.get(key).slice(0, 2));
     }
+    if (!code) continue;
+
+    // "CA" is a country alone, and usually a state in a US city/state pair.
+    const contextualSubdivision = index > 0 && findSubdivision(part, index, parts, new Set(), city);
+    if (!contextualSubdivision || city?.countryCode === code || part.length > 3) explicitCountryCodes.add(code);
   }
 
-  return addUniqueSignals(signals);
-}
-
-function getRoleDescriptionCountrySignals(job) {
-  const description = cleanText(job.Description);
-  if (!description) return [];
-
-  const roleSpecificPattern = /\b(this|the)\s+(role|position|job)\b|\b(candidate|applicant)s?\b|\bmust\s+(be|reside|live|work)\b|\bopen to\b|\bavailable (to|in|only)\b|\beligib(le|ility)\b|\blocated in\b|\bbased in\b|\bwork(ing)? (from|in)\b/;
-  const salaryPattern = /\bsalary\b|\bcompensation\b|\bpay range\b|\bbase pay\b|\bannual base\b|\bpay transparency\b|\b(?:usd|cad|gbp|eur)\b/;
-  const signals = [];
-
-  for (const sentence of description.split(/(?<=[.!?])\s+|\n+/)) {
-    const normalized = normalizeText(sentence);
-    if (!normalized || salaryPattern.test(normalized) || !roleSpecificPattern.test(normalized)) {
-      continue;
-    }
-
-    signals.push(...getAshbyLocationCountrySignals({ Location: sentence }));
+  for (const [index, part] of parts.entries()) {
+    const code = findSubdivision(part, index, parts, explicitCountryCodes, city);
+    if (code) subdivisionCodes.add(code);
   }
+  const constrainedCountries = unique([...explicitCountryCodes, ...[...subdivisionCodes].map((code) => code.slice(0, 2))]);
+  if (city && (constrainedCountries.length > 0 && !constrainedCountries.includes(city.countryCode) ||
+      city.subdivisionCode && subdivisionCodes.size > 0 && !subdivisionCodes.has(city.subdivisionCode))) city = undefined;
 
-  return addUniqueSignals(signals);
-}
-
-function getAshbyCountryEvidence(job, addressCountries) {
-  const structuredSignals = getStructuredCountrySignals(addressCountries);
-  const locationSignals = getAshbyLocationCountrySignals(job);
-  const descriptionSignals = structuredSignals.length === 0 && locationSignals.length === 0
-    ? getRoleDescriptionCountrySignals(job)
-    : [];
-  const diagnostics = [];
-
-  if (
-    structuredSignals.length > 0 &&
-    locationSignals.length > 0 &&
-    !structuredSignals.some((signal) => locationSignals.includes(signal))
-  ) {
-    diagnostics.push(
-      `Country evidence conflict: structured address=${structuredSignals.join("|")} differs from posting location=${locationSignals.join("|")}`
-    );
-  }
+  const countryCodes = unique([...constrainedCountries, city?.countryCode]);
+  const scope = city ? "city" : subdivisionCodes.size ? "subdivision" : countryCodes.length ? "country"
+    : macroRegionCodes.size ? "macro_region" : explicitGlobal || (!geographyText && arrangements.includes("Remote")) ? "global" : "unknown";
 
   return {
-    countrySignals: addUniqueSignals(structuredSignals, locationSignals, descriptionSignals),
+    ...clause,
+    scope,
+    countryCodes,
+    explicitCountryCodes: [...explicitCountryCodes],
+    subdivisionCodes: [...subdivisionCodes],
+    macroRegionCodes: [...macroRegionCodes],
+    explicitGlobal,
+    cities: city ? [city] : [],
+  };
+}
+
+function splitLocation(value) {
+  return String(value ?? "").replace(/^\s*Multiple locations(?: \(\d+ postings\))?:\s*/i, "")
+    .split(/[;|/\n]+/).filter((part) => cleanText(part));
+}
+
+function parseLocation(value) {
+  // Finish extracting arrangement tokens before looking up any geography.
+  const clauses = splitLocation(value).map(extractArrangement);
+  return clauses.map(resolveLocationClause);
+}
+
+function getAddressClauses(values) {
+  return (Array.isArray(values) ? values : [values]).flatMap((value) => splitLocation(value)).map((part) => {
+    const clause = resolveLocationClause(extractArrangement(part));
+    const code = findCountry(cleanText(part), { allowLowercaseCodes: true });
+    if (!code) return clause;
+    return { ...clause, countryCodes: [code], explicitCountryCodes: [code], scope: "country" };
+  });
+}
+
+function getDescriptionClauses(description) {
+  const clauses = [];
+  const roleGeography = /\b(?:(?:this|the) (?:role|position|job)|candidates?|applicants?|you)\b[^.!?]{0,130}?\b(?:only in|available in|available to|open to|located in|based in|reside in|live in|work(?:ing)? (?:in|from)|remote in)\b\s+(?:the\s+)?(.+)/i;
+  const salary = /\bsalary\b|\bcompensation\b|\bpay range\b|\bbase pay\b|\bannual base\b|\bpay transparency\b|\b(?:usd|cad|gbp|eur)\b/i;
+  for (const sentence of cleanText(description).split(/(?<=[.!?])\s+|\n+/)) {
+    const match = sentence.match(roleGeography);
+    if (!match || salary.test(sentence)) continue;
+    const geographicText = match[1].replace(/[.!?]+$/, "").trim();
+    clauses.push(...parseLocation(geographicText));
+  }
+  return clauses;
+}
+
+function summarizeGeography(clauses) {
+  return {
+    countryCodes: unique(clauses.flatMap((clause) => clause.countryCodes)),
+    explicitCountryCodes: unique(clauses.flatMap((clause) => clause.explicitCountryCodes)),
+    subdivisionCodes: unique(clauses.flatMap((clause) => clause.subdivisionCodes)),
+    macroRegionCodes: unique(clauses.flatMap((clause) => clause.macroRegionCodes)),
+    explicitGlobal: clauses.some((clause) => clause.explicitGlobal),
+  };
+}
+
+function getLocationEvidence(locationClauses, structuredCountries, description, remoteStatus) {
+  const addressClauses = getAddressClauses(structuredCountries);
+  const fromAddress = summarizeGeography(addressClauses);
+  const fromLocation = summarizeGeography(locationClauses);
+  const hasGeography = (geography) => geography.countryCodes.length || geography.macroRegionCodes.length || geography.explicitGlobal;
+  const descriptionClauses = remoteStatus === "Remote" && !hasGeography(fromAddress) && !hasGeography(fromLocation)
+    ? getDescriptionClauses(description) : [];
+  const conflict = fromAddress.explicitCountryCodes.length > 0 && fromLocation.explicitCountryCodes.length > 0 &&
+    !fromAddress.explicitCountryCodes.some((code) => fromLocation.explicitCountryCodes.includes(code));
+  const summary = summarizeGeography([...addressClauses, ...locationClauses, ...descriptionClauses]);
+  const countryNames = (codes) => codes.map((code) => countryByCode.get(code).name);
+  const diagnostics = conflict ? [
+    "Country evidence conflict: structured address=" + countryNames(fromAddress.explicitCountryCodes).join("|") +
+    " differs from posting location=" + countryNames(fromLocation.explicitCountryCodes).join("|"),
+  ] : [];
+  const scopes = unique(locationClauses.map((clause) => clause.scope));
+  const fallbackScope = summary.countryCodes.length ? "country" : summary.macroRegionCodes.length ? "macro_region"
+    : remoteStatus === "Remote" && (!locationClauses.length || scopes.includes("global")) ? "global" : "unknown";
+  const scope = locationClauses.length > 1 ? "multi_location"
+    : hasGeography(fromLocation) ? scopes[0] : fallbackScope;
+  return {
+    metadata: { version: 1, scope, clauses: locationClauses, addressClauses, descriptionClauses, ...summary, countryConflict: conflict },
+    countrySignals: [...countryNames(summary.explicitCountryCodes), ...summary.macroRegionCodes.map((code) => macroRegions[code].name)],
     diagnostics,
   };
 }
 
-function hasCitySpecificLocation(job, text) {
-  const location = normalizeText(job.Location || job.RawLocation);
-
-  if (!location) {
-    return false;
-  }
-
-  if (/\bremote\b|\banywhere\b|\bglobal\b|\bworldwide\b/.test(location)) {
-    return false;
-  }
-
-  return /\bbased in\b|\bmust be located in\b/.test(text) || location.length > 0;
+function hasPhysicalLocation(clauses) {
+  return clauses.some((clause) => ["city", "subdivision"].includes(clause.scope));
 }
 
-function getRemoteStatus(signals, job, text, options = {}) {
+function getRemoteStatus(signals, clauses, options = {}) {
+  const locationArrangements = unique(clauses.flatMap((clause) => clause.arrangements));
+  const locationArrangement = preferredArrangement(locationArrangements);
+  // A mixed listing retains its clause-level arrangements. The flat feed has
+  // one status, so it retains the existing Hybrid-first order.
+  if (locationArrangements.filter((value) => value !== "Unknown").length > 1) return locationArrangement;
+  if (locationArrangement === "Onsite") return "Onsite";
   if (signals.some((signal) => ["hybrid", "office days"].includes(signal))) {
     return "Hybrid";
   }
 
-  if (signals.some((signal) => ["remote", "remote us", "anywhere in the us", "distributed", "work from home"].includes(signal))) {
+  if (locationArrangement === "Remote" ||
+      signals.some((signal) => ["remote", "anywhere in the us", "distributed", "work from home"].includes(signal))) {
     return "Remote";
   }
 
@@ -327,7 +403,7 @@ function getRemoteStatus(signals, job, text, options = {}) {
     return "Onsite";
   }
 
-  if (options.allowCityFallback !== false && hasCitySpecificLocation(job, text)) {
+  if (options.allowCityFallback !== false && hasPhysicalLocation(clauses)) {
     return "Onsite";
   }
 
@@ -335,19 +411,15 @@ function getRemoteStatus(signals, job, text, options = {}) {
 }
 
 function getRecognizedWorkplaceType(value) {
-  const normalized = normalizeText(value).replace(/[\s_-]+/g, "");
-
-  if (normalized === "remote") return "Remote";
-  if (normalized === "hybrid") return "Hybrid";
-  if (normalized === "onsite") return "Onsite";
-  return "";
+  const text = normalizeText(value).replace(/_/g, " ");
+  return arrangementLookup.get(text) || arrangementLookup.get(text.replace(/[\s-]+/g, "")) || "";
 }
 
 function getStructuredWorkArrangement(workplaceType, isRemote) {
   const rawWorkplaceType = cleanText(workplaceType);
   const recognizedWorkplaceType = getRecognizedWorkplaceType(rawWorkplaceType);
   const hasIsRemote = typeof isRemote === "boolean";
-  const remoteStatus = recognizedWorkplaceType;
+  const remoteStatus = recognizedWorkplaceType === "Unknown" ? "" : recognizedWorkplaceType;
   const evidence = [];
   const diagnostics = [];
 
@@ -358,7 +430,7 @@ function getStructuredWorkArrangement(workplaceType, isRemote) {
     diagnostics.push(`Unrecognized workplaceType=${rawWorkplaceType}`);
   }
 
-  const expectedIsRemote = recognizedWorkplaceType
+  const expectedIsRemote = remoteStatus
     ? recognizedWorkplaceType !== "Onsite"
     : null;
 
@@ -419,29 +491,15 @@ function getRemoteConfidence(remoteStatus, signals, countrySignals) {
   return "low";
 }
 
-function getUSRemoteEligible(remoteStatus, countrySignals) {
-  const hasUsSignal = countrySignals.some((signal) =>
-    ["United States", "North America", "Americas"].includes(signal)
-  );
-  const hasNonUsOnlySignal =
-    countrySignals.length > 0 && !hasUsSignal && countrySignals.every((signal) => signal !== "United States");
-
+function getUSRemoteEligible(remoteStatus, geography) {
   if (remoteStatus === "Onsite" || remoteStatus === "Hybrid") {
     return false;
   }
-
-  if (remoteStatus === "Remote" && hasUsSignal) {
-    return true;
-  }
-
-  if (remoteStatus === "Remote" && hasNonUsOnlySignal) {
-    return false;
-  }
-
-  if (remoteStatus === "Remote") {
-    return "unknown";
-  }
-
+  if (remoteStatus !== "Remote" || geography.countryConflict) return "unknown";
+  if (geography.explicitCountryCodes.includes("US")) return true;
+  if (geography.explicitGlobal || geography.countryCodes.includes("US") ||
+      geography.macroRegionCodes.some((code) => macroRegions[code].includesUS)) return "unknown";
+  if (geography.countryCodes.length || geography.macroRegionCodes.length) return false;
   return "unknown";
 }
 
@@ -501,7 +559,11 @@ function getReviewReason(remoteStatus, usRemoteEligible, signals, countrySignals
 
 function detectWorkArrangement(job, structuredEvidence = {}, options = {}) {
   const text = getHaystack(job);
-  const isGreenhouse = normalizeText(options.ats) === "greenhouse";
+  const isGreenhouse = normalizeText(options.ats || job.ATS) === "greenhouse";
+  const locations = unique([job.Location || job.RawLocation,
+    ...(Array.isArray(structuredEvidence.additionalLocations) ? structuredEvidence.additionalLocations : [])]);
+  const locationClauses = [...new Map(locations.flatMap(parseLocation)
+    .map((clause) => [cleanText(clause.rawText), clause])).values()];
   const greenhouseEvidence = isGreenhouse
     ? getGreenhouseRoleEvidence(job)
     : {
@@ -518,10 +580,11 @@ function detectWorkArrangement(job, structuredEvidence = {}, options = {}) {
         remoteOutsideEvidence: "",
       },
     };
-  const signalText = isGreenhouse && greenhouseEvidence.hasRemoteNegation
-    ? removeGreenhouseRemoteNegations(text)
-    : text;
+  const signalText = removeRemoteNegations(text);
   const remoteSignals = getRemoteSignal(signalText);
+  const hasUsLocation = locationClauses.some((clause) => clause.explicitCountryCodes.includes("US"));
+  if (hasUsLocation && remoteSignals.includes("remote")) remoteSignals.splice(1, 0, "remote us");
+  if (hasUsLocation && /\banywhere in\b/.test(signalText)) remoteSignals.push("anywhere in the us");
   if (isGreenhouse && greenhouseEvidence.hasExplicitHybrid && !remoteSignals.includes("hybrid")) {
     remoteSignals.push("hybrid");
   }
@@ -550,30 +613,29 @@ function detectWorkArrangement(job, structuredEvidence = {}, options = {}) {
   const statusSignals = isGreenhouse && greenhouseEvidence.hasRemoteNegation && !greenhouseFullWeekOnsite
     ? remoteSignals.filter((signal) => !["onsite", "must be located in"].includes(signal))
     : remoteSignals;
-  const textCountrySignals = getCountrySignal(signalText, remoteSignals);
   const textRemoteStatus = greenhouseFullWeekOnsite
     ? "Onsite"
     : greenhouseConditionalHybrid
       ? "Hybrid"
       : greenhouseConditionalOfficeUnresolved
         ? "Unknown"
-        : getRemoteStatus(statusSignals, job, signalText, {
+        : getRemoteStatus(statusSignals, locationClauses, {
           allowCityFallback: !(isGreenhouse && greenhouseEvidence.hasRemoteNegation),
         });
   const structured = getStructuredWorkArrangement(
     structuredEvidence.workplaceType,
     structuredEvidence.isRemote
   );
-  const remoteStatus = structured.remoteStatus || textRemoteStatus;
-  const hasAshbyCountryEvidence = Object.prototype.hasOwnProperty.call(
-    structuredEvidence,
-    "addressCountries"
-  );
-  const countryEvidence = hasAshbyCountryEvidence
-    ? getAshbyCountryEvidence(job, structuredEvidence.addressCountries)
-    : { countrySignals: textCountrySignals, diagnostics: [] };
-  const countrySignals = countryEvidence.countrySignals;
-  const usRemoteEligible = getUSRemoteEligible(remoteStatus, countrySignals);
+  const labeledTextStatus = getRemoteStatus(statusSignals, locationClauses, { allowCityFallback: false });
+  const remoteFlagFallback = structuredEvidence.isRemote === true &&
+    labeledTextStatus === "Unknown" && signalText === text;
+  const remoteStatus = structured.remoteStatus || (remoteFlagFallback ? "Remote" : textRemoteStatus);
+  const countryEvidence = getLocationEvidence(locationClauses, structuredEvidence.addressCountries,
+    job.Description, remoteStatus);
+  const { metadata, countrySignals } = countryEvidence;
+  const sourceLocations = Object.entries(structuredEvidence.sourceLocations || {}).filter(([, value]) => value !== undefined);
+  if (sourceLocations.length) metadata.sourceLocations = Object.fromEntries(sourceLocations);
+  const usRemoteEligible = getUSRemoteEligible(remoteStatus, geographyForRemote(metadata));
   const diagnostics = [...structured.diagnostics, ...countryEvidence.diagnostics];
 
   if (greenhouseFullWeekOnsite) {
@@ -626,18 +688,139 @@ function detectWorkArrangement(job, structuredEvidence = {}, options = {}) {
   const locationReviewReason = getReviewReason(remoteStatus, usRemoteEligible, remoteSignals, countrySignals);
 
   return {
+    WorkArrangement: remoteStatus,
     RemoteStatus: remoteStatus,
     RemoteSignal: [...structured.evidence, ...remoteSignals].join(" | "),
     RemoteConfidence: structured.remoteStatus
       ? "high"
       : getRemoteConfidence(remoteStatus, remoteSignals, countrySignals),
     LocationCountrySignal: countrySignals.join(" | "),
+    LocationMetadata: metadata,
     USRemoteEligible: usRemoteEligible,
     LocationRisk: getLocationRisk(remoteStatus, usRemoteEligible, countrySignals),
     LocationReviewReason: [locationReviewReason, ...diagnostics].join("; "),
   };
 }
 
+function geographyForRemote(metadata) {
+  const explicitRemoteClauses = metadata.clauses.filter((clause) => clause.arrangements.includes("Remote"));
+  const hasOtherArrangement = metadata.clauses.some((clause) =>
+    clause.arrangements.some((arrangement) => ["Hybrid", "Onsite"].includes(arrangement)));
+  if (!hasOtherArrangement) return metadata;
+  return {
+    ...summarizeGeography([...explicitRemoteClauses, ...metadata.addressClauses]),
+    countryConflict: metadata.countryConflict,
+  };
+}
+
+function readWorkArrangement(row) {
+  return getRecognizedWorkplaceType(row.WorkArrangement || row.RemoteStatus || row["Work Arrangement"]);
+}
+
+function readLocationMetadata(row) {
+  let metadata = row.LocationMetadata;
+  if (typeof metadata === "string" && metadata) {
+    try { metadata = JSON.parse(metadata); } catch { metadata = null; }
+  }
+  if (metadata?.version === 1 && Array.isArray(metadata.clauses) && Array.isArray(metadata.addressClauses)) {
+    return metadata;
+  }
+  return getLocationEvidence(parseLocation(row.Location || row.RawLocation), [], "", readWorkArrangement(row)).metadata;
+}
+
+function readUsRemoteEligibility(row) {
+  const saved = normalizeText(row.USRemoteEligible);
+  if (saved === "true") return true;
+  if (saved === "false") return false;
+  if (saved === "unknown") return "unknown";
+  return getUSRemoteEligible(readWorkArrangement(row), geographyForRemote(readLocationMetadata(row)));
+}
+
+function isUsRemote(row) {
+  return readWorkArrangement(row) === "Remote" && readUsRemoteEligibility(row) === true;
+}
+
+function hasExplicitUsLocation(value) {
+  return parseLocation(value).some((clause) => clause.explicitCountryCodes.includes("US"));
+}
+
+function hasInternationalGeography(geography) {
+  return geography.explicitGlobal || geography.countryCodes.some((code) => code !== "US") ||
+    geography.macroRegionCodes.length > 0;
+}
+
+function hasExplicitInternationalLocation(value) {
+  return hasInternationalGeography(summarizeGeography(parseLocation(value)));
+}
+
+function hasInternationalLocation(row) {
+  return hasInternationalGeography(readLocationMetadata(row));
+}
+
+function isInternationalRemote(row) {
+  return readWorkArrangement(row) === "Remote" && hasInternationalGeography(geographyForRemote(readLocationMetadata(row)));
+}
+
+function isIncompleteLocation(value) {
+  return /\+\d+ more\b/i.test(value);
+}
+
+function locationPlaces(row) {
+  if (isIncompleteLocation(row.Location)) {
+    return [{ region: "Needs location review", name: "Incomplete location list" }];
+  }
+  const metadata = readLocationMetadata(row);
+  const places = metadata.countryCodes.map((code) => ({
+    ...countryByCode.get(code),
+    ...(!metadata.explicitCountryCodes.includes(code) ? { inferred: true } : {}),
+  }));
+  for (const code of metadata.macroRegionCodes) {
+    const region = macroRegions[code];
+    places.push({ region: region.region, name: region.name + " (country not specified)" });
+  }
+  if (metadata.explicitGlobal) places.push({ region: "Worldwide", name: "Worldwide (source label)" });
+  return places.length ? places : [{ region: "Needs location review", name: "Country not resolved" }];
+}
+
+function createReportLocationLookup(details = []) {
+  const key = (url) => normalizeText(url).replace(/\/+$/, "");
+  const byUrl = new Map();
+  for (const row of details) {
+    for (const url of [row.URL, row.ApplyURL, getPublicJobUrl(row)]) {
+      if (key(url)) byUrl.set(key(url), row);
+    }
+  }
+  return (row) => {
+    const urls = unique([row["Apply Link"], ...cleanText(row["Additional Apply Links"]).split(/\s*\|\s*/)]);
+    const sources = urls.map((url) => byUrl.get(key(url))).filter(Boolean);
+    return { sources, primary: byUrl.get(key(row["Apply Link"])), complete: urls.length > 0 && sources.length === urls.length };
+  };
+}
+
+function reportMatchesLocation(details, predicate) {
+  const lookup = createReportLocationLookup(details);
+  return (row) => {
+    const { sources } = lookup(row);
+    const classified = sources.filter((source) => readWorkArrangement(source) || source.USRemoteEligible != null);
+    if (classified.length) return classified.some(predicate);
+    return !isIncompleteLocation(row.Location) && predicate(row);
+  };
+}
+
 module.exports = {
+  countries,
+  createReportLocationLookup,
   detectWorkArrangement,
+  hasExplicitInternationalLocation,
+  hasExplicitUsLocation,
+  hasInternationalLocation,
+  isIncompleteLocation,
+  isInternationalRemote,
+  isUsRemote,
+  locationPlaces,
+  readWorkArrangement,
+  readUsRemoteEligibility,
+  referenceFiles,
+  regions,
+  reportMatchesLocation,
 };

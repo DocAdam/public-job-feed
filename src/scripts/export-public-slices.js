@@ -12,6 +12,7 @@ const {
   writeLargeJsonArrayFile,
 } = require("../lib/files");
 const { normalizeTitle } = require("../lib/job-titles");
+const { isUsRemote } = require("../lib/work-arrangement");
 
 const inputPath = fromRoot("data", "jobs", "public", "public-job-feed-latest.json");
 const publicDir = fromRoot("data", "jobs", "public");
@@ -139,10 +140,6 @@ function isStrongMatch(row) {
   return ["A", "B"].includes(row.WriterFitTier) || row.TitleReviewBucket === "STRONG_MATCH";
 }
 
-function isRemoteUsLikely(row) {
-  return isTrue(row.USRemoteEligible) && row.RemoteStatus === "Remote";
-}
-
 function sortTopRows(rows) {
   function compareText(a, b) {
     const left = String(a || "").toLowerCase();
@@ -232,12 +229,12 @@ function getSlices(rows) {
     {
       name: "remote-us-likely",
       baseName: "public-job-feed-remote-us-likely",
-      rows: rows.filter(isRemoteUsLikely),
+      rows: rows.filter(isUsRemote),
     },
     {
       name: "remote-writer-focus",
       baseName: "public-job-feed-remote-writer-focus",
-      rows: rows.filter((row) => isRemoteUsLikely(row) && isWriterFocus(row)),
+      rows: rows.filter((row) => isUsRemote(row) && isWriterFocus(row)),
     },
     {
       name: "salary-detected",
@@ -449,10 +446,12 @@ async function main() {
   console.log(slicesDir);
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   if (error instanceof RangeError || /invalid string length/i.test(error.message || "")) {
     console.error("Large file operation failed. Use streaming support for large exports.");
   }
   console.error(error);
   process.exitCode = 1;
 });
+
+module.exports = { getSlices };

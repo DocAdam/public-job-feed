@@ -240,6 +240,8 @@ const publicFeedHeaders = [
   "RawLocation",
   "RawDepartment",
   ...EMPLOYMENT_FIELDS,
+  "LocationCountrySignal",
+  "LocationMetadata",
 ];
 
 const remoteSummaryHeaders = [

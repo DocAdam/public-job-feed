@@ -4,6 +4,7 @@ const path = require("path");
 
 // Keep CSV serialization independent of extraction. Old packages need no new fields.
 function serializeEmploymentValue(column, value) {
+  if (column === "LocationMetadata" && value && typeof value === "object") return JSON.stringify(value);
   return ["EmploymentTerms", "EmploymentTypeEvidence"].includes(column) && Array.isArray(value) ? JSON.stringify(value) : value;
 }
 

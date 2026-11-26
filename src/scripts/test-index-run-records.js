@@ -26,6 +26,9 @@ async function fixture(base, name) {
     ...entry, Active: true, CoverageStatus: "NOT_ATTEMPTED", AttemptCount: 0, NextCheckAt: "1970-01-01T00:00:00.000Z",
   })) });
   await fs.mkdir(path.join(root, "data/config"), { recursive: true });
+  for (const file of require("../lib/work-arrangement").referenceFiles) {
+    await fs.copyFile(fromRoot(file), path.join(root, file));
+  }
   await fs.writeFile(path.join(root, "data/config/job-titles.md"), "# Titles\n- Technical Writer\n");
   for (const name of ["refresh-catalogs.js", "index-batches.js", "report-ats-anomalies.js"]) {
     await fs.writeFile(path.join(root, "src/scripts", name), 'if (process.env.FIXTURE_COMMAND_FAILURE && __filename.endsWith("index-batches.js")) process.exit(7);\n');

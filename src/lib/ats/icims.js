@@ -78,11 +78,19 @@ function parseICIMSJobs(html) {
     const locationSpans = locationBlock
       ? Array.from(locationBlock[1].matchAll(/<span[^>]*>([\s\S]*?)<\/span>/gi)).map((match) => decodeHtml(match[1]))
       : [];
+    const fields = [...card.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi)]
+      .map(([, label, value]) => [decodeHtml(label), decodeHtml(value)]);
+    const labeledLocations = fields.filter(([label]) => /^location\b/i.test(label))
+      .map(([, value]) => value).filter(Boolean);
+    const telecommute = fields.find(([label]) => /^telecommute$/i.test(label))?.[1];
+    const headerLocation = /^id$/i.test(locationSpans[0]) && locationSpans.length <= 2
+      ? "" : locationSpans.filter(Boolean).at(-1) || "";
     jobs.push({
       id: linkMatch[2],
       title: decodeHtml(linkMatch[3]),
       url: decodeHtml(linkMatch[1]).replace(/([?&])in_iframe=1(&|$)/, "$1").replace(/[?&]$/, ""),
-      location: locationSpans.filter(Boolean).at(-1) || "",
+      location: labeledLocations.join(" | ") || headerLocation,
+      ...(telecommute ? { telecommute } : {}),
       description: descriptionBlock ? decodeHtml(descriptionBlock[1]) : "",
     });
   }

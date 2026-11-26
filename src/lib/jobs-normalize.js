@@ -144,7 +144,10 @@ function normalizeGenericAtsJob(job, context, titleRecords, fields) {
     Description: description,
     Salary: salary,
   };
-  const workArrangement = detectWorkArrangement(baseJob);
+  const workArrangement = detectWorkArrangement(baseJob, {
+    workplaceType: fields.workplaceType,
+    sourceLocations: fields.sourceLocations,
+  }, { ats: context.ats });
   const salaryDetection = detectSalary(baseJob);
 
   return {
@@ -160,13 +163,7 @@ function normalizeGenericAtsJob(job, context, titleRecords, fields) {
     DatePosted: cleanText(fields.datePosted),
     Salary: salary,
     Department: department,
-    RemoteStatus: workArrangement.RemoteStatus,
-    RemoteSignal: workArrangement.RemoteSignal,
-    RemoteConfidence: workArrangement.RemoteConfidence,
-    LocationCountrySignal: workArrangement.LocationCountrySignal,
-    USRemoteEligible: workArrangement.USRemoteEligible,
-    LocationRisk: workArrangement.LocationRisk,
-    LocationReviewReason: workArrangement.LocationReviewReason,
+    ...workArrangement,
     SalaryDetected: salaryDetection.SalaryDetected,
     SalaryMin: salaryDetection.SalaryMin,
     SalaryMax: salaryDetection.SalaryMax,
@@ -205,13 +202,16 @@ function normalizeAshbyJob(job, context, titleRecords) {
   const baseJob = {
     Title: title,
     Location: getLocation(job),
-    RawLocation: cleanText(job.location),
+    RawLocation: job.location ?? "",
     Description: description,
     Salary: getSalary(job),
   };
   const workArrangement = detectWorkArrangement(baseJob, {
     workplaceType: job.workplaceType,
     isRemote: job.isRemote,
+    sourceLocations: { location: job.location, secondaryLocations: Array.isArray(job.secondaryLocations)
+      ? job.secondaryLocations.map(entry => typeof entry === "string" ? entry : entry?.location ?? entry?.name ?? null)
+      : undefined },
     addressCountries: [
       job.address && job.address.postalAddress && job.address.postalAddress.addressCountry,
       ...(Array.isArray(job.secondaryLocations) ? job.secondaryLocations : []).map((location) =>
@@ -237,13 +237,7 @@ function normalizeAshbyJob(job, context, titleRecords) {
     DatePosted: cleanText(job.publishedAt),
     Salary: baseJob.Salary,
     Department: getDepartment(job),
-    RemoteStatus: workArrangement.RemoteStatus,
-    RemoteSignal: workArrangement.RemoteSignal,
-    RemoteConfidence: workArrangement.RemoteConfidence,
-    LocationCountrySignal: workArrangement.LocationCountrySignal,
-    USRemoteEligible: workArrangement.USRemoteEligible,
-    LocationRisk: workArrangement.LocationRisk,
-    LocationReviewReason: workArrangement.LocationReviewReason,
+    ...workArrangement,
     SalaryDetected: salaryDetection.SalaryDetected,
     SalaryMin: salaryDetection.SalaryMin,
     SalaryMax: salaryDetection.SalaryMax,
@@ -269,17 +263,17 @@ function normalizeAshbyJob(job, context, titleRecords) {
     TitleICSignal: titleReview.TitleICSignal,
     RawJobId: cleanText(job.id),
     RawJobURL: cleanText(job.jobUrl),
-    RawLocation: cleanText(job.location),
+    RawLocation: job.location ?? "",
     RawDepartment: cleanText(job.department),
   };
 }
 
 function getGreenhouseLocation(job) {
   if (job.location && typeof job.location === "object") {
-    return cleanText(job.location.name);
+    return String(job.location.name ?? "");
   }
 
-  return cleanText(job.location);
+  return String(job.location ?? "");
 }
 
 function getGreenhouseDepartment(job) {
@@ -313,7 +307,7 @@ function normalizeGreenhouseJob(job, context, titleRecords) {
     Description: description,
     Salary: "",
   };
-  const workArrangement = detectWorkArrangement(baseJob, {}, { ats: "greenhouse" });
+  const workArrangement = detectWorkArrangement(baseJob, { sourceLocations: { location: job.location } }, { ats: "greenhouse" });
   const salaryDetection = detectSalary(baseJob);
 
   return {
@@ -329,13 +323,7 @@ function normalizeGreenhouseJob(job, context, titleRecords) {
     DatePosted: getGreenhouseDatePosted(job),
     Salary: "",
     Department: department,
-    RemoteStatus: workArrangement.RemoteStatus,
-    RemoteSignal: workArrangement.RemoteSignal,
-    RemoteConfidence: workArrangement.RemoteConfidence,
-    LocationCountrySignal: workArrangement.LocationCountrySignal,
-    USRemoteEligible: workArrangement.USRemoteEligible,
-    LocationRisk: workArrangement.LocationRisk,
-    LocationReviewReason: workArrangement.LocationReviewReason,
+    ...workArrangement,
     SalaryDetected: salaryDetection.SalaryDetected,
     SalaryMin: salaryDetection.SalaryMin,
     SalaryMax: salaryDetection.SalaryMax,
@@ -402,7 +390,7 @@ function getLeverDatePosted(job) {
 
 function normalizeLeverJob(job, context, titleRecords) {
   const title = cleanText(job.text);
-  const location = cleanText(job.categories && job.categories.location);
+  const location = String(job.categories?.location ?? "");
   const department = cleanText(job.categories && job.categories.team);
   const description = getLeverDescription(job);
   const titleMatch = matchTitle(title, titleRecords);
@@ -414,7 +402,12 @@ function normalizeLeverJob(job, context, titleRecords) {
     Description: description,
     Salary: "",
   };
-  const workArrangement = detectWorkArrangement(baseJob);
+  const workArrangement = detectWorkArrangement(baseJob, {
+    workplaceType: job.workplaceType,
+    addressCountries: job.country,
+    additionalLocations: job.categories?.allLocations,
+    sourceLocations: { location: job.categories?.location, allLocations: job.categories?.allLocations },
+  }, { ats: "lever" });
   const salaryDetection = detectSalary(baseJob);
 
   return {
@@ -430,13 +423,7 @@ function normalizeLeverJob(job, context, titleRecords) {
     DatePosted: getLeverDatePosted(job),
     Salary: "",
     Department: department,
-    RemoteStatus: workArrangement.RemoteStatus,
-    RemoteSignal: workArrangement.RemoteSignal,
-    RemoteConfidence: workArrangement.RemoteConfidence,
-    LocationCountrySignal: workArrangement.LocationCountrySignal,
-    USRemoteEligible: workArrangement.USRemoteEligible,
-    LocationRisk: workArrangement.LocationRisk,
-    LocationReviewReason: workArrangement.LocationReviewReason,
+    ...workArrangement,
     SalaryDetected: salaryDetection.SalaryDetected,
     SalaryMin: salaryDetection.SalaryMin,
     SalaryMax: salaryDetection.SalaryMax,
@@ -479,6 +466,7 @@ function normalizeWorkdayJob(job, context, titleRecords) {
   return normalizeGenericAtsJob(job, { ...context, ats: "workday" }, titleRecords, {
     title: getFirstText(job.title, job.jobTitle),
     location: getFirstText(job.locationsText, getNestedText(job, ["locations"]), getNestedText(job, ["location"])),
+    sourceLocations: { locationsText: job.locationsText, locations: job.locations, location: job.location },
     department: getFirstText(job.jobFamily, job.department, getNestedText(job, ["jobFamilyGroup"])),
     description: getFirstText(job.jobDescription, job.description, job.title),
     salary: getFirstText(job.payRate, job.salary, job.compensation),
@@ -508,6 +496,7 @@ function normalizeBambooHRJob(job, context, titleRecords) {
   return normalizeGenericAtsJob(job, { ...context, ats: "bamboohr" }, titleRecords, {
     title,
     location,
+    sourceLocations: { location: job.location, atsLocation: job.atsLocation, locationName: job.locationName, locationLabel: job.locationLabel },
     department: getFirstText(job.departmentLabel, getNestedText(job, ["department"]), job.departmentName),
     description: getFirstText(job.description, job.jobDescription, job.summary, title),
     salary: getFirstText(job.compensation, job.salary, job.pay),
@@ -524,6 +513,8 @@ function normalizeICIMSJob(job, context, titleRecords) {
   return normalizeGenericAtsJob(job, { ...context, ats: "icims" }, titleRecords, {
     title: getFirstText(job.title, job.jobTitle, job.name),
     location: getFirstText(getNestedText(job, ["location"]), job.locationName, job.city, job.jobLocation),
+    workplaceType: job.telecommute,
+    sourceLocations: { location: job.location, locationName: job.locationName, city: job.city, jobLocation: job.jobLocation },
     department: getFirstText(getNestedText(job, ["department"]), job.departmentName, job.category),
     description: getFirstText(job.description, job.jobDescription, job.overview),
     salary: getFirstText(job.compensation, job.salary, job.pay),

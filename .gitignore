@@ -17,6 +17,13 @@ Thumbs.db
 
 # Large data directories - tracked externally or via LFS
 data/*
+!data/config/
+data/config/*
+!data/config/location-aliases.json
+!data/config/location-cities.json
+!data/config/location-countries.json
+!data/config/location-subdivisions.json
+!data/config/work-arrangement-aliases.json
 !data/jobs/
 data/jobs/*
 !data/jobs/history/

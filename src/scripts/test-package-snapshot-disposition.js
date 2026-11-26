@@ -151,6 +151,10 @@ async function main() {
     }));
     await fs.writeFile(path.join(project, 'data/config/company-normalization.json'), '{}');
     for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(original, name), path.join(project, name));
+    await fs.mkdir(path.join(project, 'data/config'), { recursive: true });
+    for (const file of require('../lib/work-arrangement').referenceFiles) {
+      await fs.copyFile(path.join(original, file), path.join(project, file));
+    }
     const dependencyRoot = (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean)[0] || path.join(original, 'node_modules');
     await fs.symlink(dependencyRoot, path.join(project, 'node_modules'));
 

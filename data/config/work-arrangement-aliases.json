@@ -1,0 +1,6 @@
+{
+  "Remote": ["remote", "fully remote", "remote-first", "remote-only", "work from home", "work-from-home", "home based", "home-based", "telecommute", "telework"],
+  "Hybrid": ["hybrid", "office days", "onsite days"],
+  "Onsite": ["onsite", "on-site", "on site", "in-office", "in office", "inoffice", "office-based", "office based", "in-person", "in person"],
+  "Unknown": ["unknown", "not stated", "unspecified"]
+}

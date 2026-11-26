@@ -99,7 +99,7 @@ async function main() {
   ]);
   assert.ok(!publicFeedHeaders.includes("workplaceType"));
   assert.ok(!publicFeedHeaders.includes("isRemote"));
-  assert.equal(publicFeedHeaders.length, 65);
+  assert.deepEqual(publicFeedHeaders.slice(-2), ["LocationCountrySignal", "LocationMetadata"]);
 
   const hybrid = normalizeAshbyJob(
     ashbyJob({
@@ -317,7 +317,7 @@ async function main() {
     titleRecords
   );
   assert.equal(conflictingCountryEvidence.LocationCountrySignal, "Canada | United States");
-  assert.equal(conflictingCountryEvidence.USRemoteEligible, true);
+  assert.equal(conflictingCountryEvidence.USRemoteEligible, "unknown");
   assert.match(conflictingCountryEvidence.LocationReviewReason, /Country evidence conflict/);
 
   const roleTextCountryFallback = normalizeAshbyJob(
@@ -389,7 +389,7 @@ async function main() {
     titleRecords
   );
   assert.equal(greenhouseBareUsControl.RemoteStatus, "Remote");
-  assert.equal(greenhouseBareUsControl.USRemoteEligible, "unknown");
+  assert.equal(greenhouseBareUsControl.USRemoteEligible, true);
 
   console.log(
     "PASS: Ashby structured workplace precedence, conflict diagnostics, geography, public schema, and non-Ashby control."

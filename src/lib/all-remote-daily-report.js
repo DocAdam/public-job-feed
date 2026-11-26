@@ -179,9 +179,10 @@ function formatWeekDate(value) {
 }
 
 function buildSubstackMarkdown({ generatedAt, reportDate = generatedAt, currentSnapshot, previousSnapshot,
-  currentRows, previousRows = [], details = [] }) {
-  const usComparison = require("./us-remote-daily-report").compareRows(currentRows, previousRows);
-  const internationalComparison = require("./international-remote-daily-report").compareRows(currentRows, previousRows);
+  currentRows, previousRows = [], details = [], previousDetails = [] }) {
+  const evidence = { details, previousDetails };
+  const usComparison = require("./us-remote-daily-report").compareRows(currentRows, previousRows, evidence);
+  const internationalComparison = require("./international-remote-daily-report").compareRows(currentRows, previousRows, evidence);
   const us = usComparison.current;
   const international = internationalComparison.current;
   const added = [...new Map([...usComparison.added, ...internationalComparison.added]
@@ -329,12 +330,12 @@ function buildSnapshotWithRemote(input) {
     },
     Added: comparison.added, Removed: comparison.removed, Current: comparison.current,
   });
-  const us = require("./us-remote-daily-report").compareRows(input.currentRows, input.previousRows);
-  const international = require("./international-remote-daily-report").compareRows(input.currentRows, input.previousRows);
+  const us = require("./us-remote-daily-report").compareRows(input.currentRows, input.previousRows, input);
+  const international = require("./international-remote-daily-report").compareRows(input.currentRows, input.previousRows, input);
   const currentRemote = remoteSummary(us.current, international.current);
   const remote = buildMarkdown({ generatedAt: input.generatedAt,
     currentRemote,
-    usReport: makeReport(us, "Work Arrangement exactly Remote plus explicit US, U.S., USA, or United States location marker."),
+    usReport: makeReport(us, "Remote postings with positive US eligibility from the shared location rules."),
     internationalReport: makeReport(international, "Work Arrangement exactly Remote plus an explicit non-US country, region, or worldwide location marker. Multi-region listings can overlap with the US report."),
   });
   const snapshot = buildSnapshot({ ...input, remoteSummary: currentRemote }).replace(/^(#{1,5}) /gm, '$1# ');

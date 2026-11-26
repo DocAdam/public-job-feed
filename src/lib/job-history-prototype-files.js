@@ -119,11 +119,11 @@ async function compareCopies(c,left,right,{resetConnection}={}) {
   if(JSON.stringify(await constraints(left))!==JSON.stringify(await constraints(right)))throw new Error('Compaction constraints differ');
   return a.length;
 }
-async function validate(c) {
+async function validate(c, options) {
   if(process.env.HISTORY_TEST_TRACE)console.error('validate integrity');
   await auditIntegrity(c);
   if((await query(c,"SELECT 1 FROM information_schema.views WHERE table_name='snapshots'")).length){
-    const errors=await auditMetrics(c);if(errors.length)throw new Error(errors.join('\n'));
+    const errors=await auditMetrics(c, options);if(errors.length)throw new Error(errors.join('\n'));
     for(const {snapshot_id:id} of await query(c,'SELECT snapshot_id FROM history_v2_snapshots ORDER BY snapshot_id')){
       if(Number((await query(c,`SELECT count(*) n FROM history_decoded_raw WHERE snapshot_id=${q(id)} AND sha256(raw_values::VARCHAR)<>raw_hash`))[0].n))throw new Error('SQL raw reconstruction mismatch');
     }
