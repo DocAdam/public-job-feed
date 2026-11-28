@@ -4,9 +4,9 @@ const {
   buildMarkdown,
   compareRows,
   readJobCsv,
-  readJobDetails,
   resolveSnapshots,
 } = require("../lib/international-remote-daily-report");
+const { readJobDetails } = require("../lib/us-remote-daily-report");
 
 const packageRoot = fromRoot("data", "jobs", "gsheet-package");
 const reportsDir = fromRoot("data", "jobs", "reports");
