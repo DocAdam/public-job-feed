@@ -9,6 +9,7 @@ const { rowsToCsv } = require("../lib/csv");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile, writeTextFile } = require("../lib/files");
 const { buildJobExportArtifacts } = require("../lib/job-export");
 const { readJobTitles } = require("../lib/job-titles");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 const { fetchAtsRows, getOutputPaths, writeBatchOutputs } = require("./fetch-batch-jobs");
 
 const queuePath = fromRoot("data", "catalogs", "crawl", "crawl-queue.json");
@@ -169,6 +170,13 @@ async function fetchAtsGroups(selectedByAts, entryByKey, options, fetchGroup = f
   return results;
 }
 
+function selectMaintenanceBoards(entries, previousState, coverageRows, options) {
+  const selection = filterExcludedBoards(entries);
+  const state = syncBoardStateFromEntries(selection.included, previousState, coverageRows, options.now);
+  const selected = selectBoards(state, options);
+  return { entries: selection.included, excluded: selection.excluded, state, selected };
+}
+
 async function main() {
   const dryRun = parseBoolean(getArgValue("--dry-run", "true"), true);
   const scope = String(getArgValue("--scope", "due")).replace(/[^a-z0-9_-]+/gi, "-").toLowerCase();
@@ -197,11 +205,10 @@ async function main() {
   ]);
 
   if (!Array.isArray(queueRows) || queueRows.length === 0) throw new Error("crawl queue is empty");
-  const entries = Array.isArray(boardCatalogRows) && boardCatalogRows.length > 0
+  const registryEntries = Array.isArray(boardCatalogRows) && boardCatalogRows.length > 0
     ? boardCatalogRows
     : enumerateBoardEntries(queueRows, { includeIneligible: true });
-  const state = syncBoardStateFromEntries(entries, previousState, coverageRows, generatedAt);
-  const selected = selectBoards(state, {
+  const maintenance = selectMaintenanceBoards(registryEntries, previousState, coverageRows, {
     keys: requestedKeys,
     keysUnattemptedOnly,
     includeKnownGood,
@@ -209,6 +216,7 @@ async function main() {
     perAtsLimits: getPerAtsLimits(),
     now: generatedAt,
   });
+  const { entries, state, selected } = maintenance;
   const rows = planRows(selected, scope);
   await ensureDir(path.dirname(statePath));
   await Promise.all([writeJsonFile(statePath, state), writePlan(rows, generatedAt, dryRun, scope)]);
@@ -235,6 +243,9 @@ async function main() {
   await saveResults("RUNNING");
 
   console.log(`Board state: ${state.ActiveBoardCount} active; ${state.FetchEligibleBoardCount} fetch eligible.`);
+  if (maintenance.excluded.length > 0) {
+    console.log(`Configured board exclusions: ${maintenance.excluded.length}.`);
+  }
   console.log(`Maintenance scope ${scope}: ${selected.length} boards selected.`);
   if (dryRun || selected.length === 0) {
     await saveResults(dryRun ? "DRY_RUN" : "COMPLETE");
@@ -279,4 +290,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, fetchAtsGroup, fetchAtsGroups };
+module.exports = { main, fetchAtsGroup, fetchAtsGroups, selectMaintenanceBoards };

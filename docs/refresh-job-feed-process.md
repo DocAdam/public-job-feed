@@ -12,7 +12,7 @@ and backup checks. A second launcher stops before it starts work.
 flowchart TD
     A(["Refresh Job Feed.command"]) --> B["refresh-job-index.js<br/>Take maintenance lock; wait if another run is active"]
     B --> C["refresh-catalogs.js<br/>Refresh catalogs older than 24 hours"]
-    B --> D["maintain-board-index.js: due scope<br/>Include known good-match boards<br/>Due limit: 300; budget: 45 minutes"]
+    B --> D["maintain-board-index.js: due scope<br/>Apply exact board exclusions before selection<br/>Include known good-match boards<br/>Due limit: 300; budget: 45 minutes"]
     C --> V{"Catalog refresh succeeds?"}
     V -- Yes --> E["maintain-board-index.js: catalog-delta scope<br/>Check newly added ATS + slug keys<br/>Limit: 250; skip if no additions"]
     V -- No --> W["Keep last-known-good queue<br/>Record warning"]
@@ -21,7 +21,7 @@ flowchart TD
     W --> F
     F --> G["report-board-freshness.js<br/>report-ats-anomalies.js"]
     G --> H["build-public-release.js --profile daily<br/>Check local files and index batches"]
-    H --> M["merge-batches.js<br/>Use latest successful or empty board result<br/>A newer empty result removes older listings<br/>Fetch errors do not count as confirmed closure"]
+    H --> M["merge-batches.js<br/>Exclude configured board rows before deduplication<br/>Use latest successful or empty board result<br/>A newer empty result removes older listings<br/>Fetch errors do not count as confirmed closure"]
     I["Approved curated submissions<br/>Read employer JobPosting data<br/>Temporary failure: keep last verified row<br/>Confirmed 404 or 410: omit row"] -. "Additional input" .-> M
     M --> J["job-export.js<br/>Flag duplicates and export quality<br/>Apply Writer Fit v3 scoring"]
     J --> K[("public-job-feed-latest.json and .csv<br/>Keep full current feed with diagnostic fields")]
@@ -36,6 +36,12 @@ A required maintenance failure stops the refresh before the release build.
 Within board maintenance, ATS groups run one at a time because each group
 uses the same exclusive batch lock. Requests within each group keep their
 configured concurrency. All groups share the same time limit.
+
+Exact board exclusions are stored in
+`src/config/public-feed-board-exclusions.json`. The shared fetch code also
+checks the configuration before it sends a request. The merge checks the same
+configuration when it reads saved batch rows. This rule does not delete or
+change source batches.
 
 ## Writer Fit v3 scoring
 

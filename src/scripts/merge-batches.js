@@ -25,6 +25,7 @@ const {
 const { normalizeTitle, readJobTitles } = require("../lib/job-titles");
 const { loadCuratedSubmissionRows } = require("../lib/curated-submissions");
 const { isUsableBoardState } = require("../lib/batch-history");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 
 const batchIndexPath = fromRoot("data", "jobs", "index", "batch-index.json");
 const boardStatePath = fromRoot("data", "jobs", "index", "board-latest-fetch.json");
@@ -469,7 +470,12 @@ async function readBatchRows(batch, latestLiveFetchByBoard = null) {
     selectedRows.push(row);
   }
 
-  return { rows: selectedRows, originalRowCount: rows.length };
+  const exclusion = filterExcludedBoards(selectedRows);
+  return {
+    rows: exclusion.included,
+    originalRowCount: rows.length,
+    excludedBoardRowCount: exclusion.excluded.length,
+  };
 }
 
 async function readBatchFetchLogRows(batch) {
@@ -643,6 +649,7 @@ async function main() {
   const useCurrentFeedCompatibilityLinks = ats === "all" && outputName === "public-feed-release";
   const titleRecords = await readJobTitles(jobTitlesPath);
   let mergedRows = [];
+  let excludedBoardRowCount = 0;
   let latestLiveFetchByBoard = await loadDerivedLatestFetchByBoard(selectedBatches);
   if (latestLiveFetchByBoard) {
     console.log(`Using derived board state: ${latestLiveFetchByBoard.size} current board records.`);
@@ -671,13 +678,14 @@ async function main() {
 
   for (const batch of batchesToRead) {
     const batchRows = await readBatchRows(batch, latestLiveFetchByBoard);
+    excludedBoardRowCount += batchRows.excludedBoardRowCount;
     for (const row of batchRows.rows) {
       mergedRows.push(row);
     }
   }
 
   const freshnessFilter = {
-    removedCount: Math.max(0, indexedRowCount - mergedRows.length),
+    removedCount: Math.max(0, indexedRowCount - mergedRows.length - excludedBoardRowCount),
     refreshedBoardCount: latestLiveFetchByBoard.size,
   };
 
@@ -688,6 +696,10 @@ async function main() {
   const curated = await loadCuratedSubmissionRows(titleRecords, generatedAt);
   mergedRows.push(...curated.rows);
   console.log(`Approved curated submissions included: ${curated.rows.length}`);
+
+  const finalExclusion = filterExcludedBoards(mergedRows);
+  mergedRows = finalExclusion.included;
+  excludedBoardRowCount += finalExclusion.excluded.length;
 
   await ensureDir(outputDir);
 
@@ -738,6 +750,7 @@ async function main() {
   console.log(`Batches merged: ${selectedBatches.length}`);
   console.log(`Boards with latest success/empty fetch: ${freshnessFilter.refreshedBoardCount}`);
   console.log(`Superseded older board rows removed: ${freshnessFilter.removedCount}`);
+  console.log(`Configured board rows excluded: ${excludedBoardRowCount}`);
   console.log(`Rows merged: ${artifacts.jobRows.length}`);
   console.log(`Possible duplicates: ${artifacts.duplicateSummary.PossibleDuplicateCount}`);
   console.log(`Duplicate groups: ${artifacts.duplicateSummary.DuplicateGroupCount}`);
@@ -768,5 +781,6 @@ module.exports = {
   getLatestLiveFetchByBoard,
   keepFreshBoardRow,
   main,
+  readBatchRows,
   updateLatestLiveFetchByBoard,
 };

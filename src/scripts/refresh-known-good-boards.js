@@ -8,6 +8,7 @@ const { getLeverSlugFromUrl } = require("../lib/ats/lever");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
 const { buildJobExportArtifacts } = require("../lib/job-export");
 const { readJobTitles } = require("../lib/job-titles");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 const {
   fetchAtsRows,
   getOutputPaths,
@@ -188,6 +189,14 @@ function addCoverageCandidates(candidates, rows, allowedAts) {
   }
 }
 
+function filterKnownGoodCandidates(candidates) {
+  const selection = filterExcludedBoards(Array.from(candidates.values()));
+  return {
+    candidates: new Map(selection.included.map((candidate) => [boardKey(candidate.ATS, candidate.CatalogSlug), candidate])),
+    excluded: selection.excluded,
+  };
+}
+
 function candidateToFetchRow(candidate) {
   const row = {
     PreferredCompanyName: candidate.Company,
@@ -351,12 +360,14 @@ async function main() {
 
   addTopMatchCandidates(candidates, topRows, allowedAts);
   addCoverageCandidates(candidates, coverageRows, allowedAts);
+  const candidateSelection = filterKnownGoodCandidates(candidates);
+  const eligibleCandidates = candidateSelection.candidates;
 
   const selected = [];
   const skipped = [];
   for (const ats of supportedRefreshAts.filter((item) => allowedAts.has(item))) {
     const limit = getLimitForAts(ats);
-    const atsCandidates = Array.from(candidates.values())
+    const atsCandidates = Array.from(eligibleCandidates.values())
       .filter((candidate) => candidate.ATS === ats)
       .sort(sortCandidates);
 
@@ -370,6 +381,7 @@ async function main() {
   console.log(`Dry run: ${dryRun}`);
   console.log(`Selected boards: ${selected.length}`);
   console.log(`Skipped by cap: ${skipped.length}`);
+  console.log(`Configured board exclusions: ${candidateSelection.excluded.length}`);
   console.log("Plan report:");
   console.log(path.join(reportsDir, "known-good-refresh-plan.md"));
 
@@ -385,7 +397,7 @@ async function main() {
   for (const ats of supportedRefreshAts.filter((item) => allowedAts.has(item))) {
     const atsCandidates = selected
       .filter((row) => row.ATS === ats)
-      .map((row) => candidates.get(boardKey(row.ATS, row.CatalogSlug)))
+      .map((row) => eligibleCandidates.get(boardKey(row.ATS, row.CatalogSlug)))
       .filter(Boolean);
 
     if (atsCandidates.length === 0) {
@@ -411,7 +423,16 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  addCoverageCandidates,
+  addTopMatchCandidates,
+  filterKnownGoodCandidates,
+  main,
+};

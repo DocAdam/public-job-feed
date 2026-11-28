@@ -47,6 +47,7 @@ const {
   writerFitSummaryHeaders,
 } = require("../lib/job-export");
 const { readJobTitles } = require("../lib/job-titles");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 const {
   normalizeAshbyJob,
   normalizeBambooHRJob,
@@ -383,7 +384,7 @@ function getOutputPaths(batchDir) {
 
 function getCandidateRows(crawlQueue, ats, priority, limit, offset) {
   const bestAts = ats.toLowerCase();
-  return crawlQueue
+  return filterExcludedBoards(crawlQueue, bestAts).included
     .filter((row) => {
       if (!supportedAts.includes(bestAts)) {
         return false;
@@ -526,9 +527,14 @@ function printProgress(progress) {
 }
 
 async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, options = {}) {
-  const results = new Array(rows.length);
+  const selection = filterExcludedBoards(rows, ats);
+  const selectedRows = selection.included;
+  if (selection.excluded.length > 0) {
+    console.log(`Excluded ${selection.excluded.length} configured board(s) before fetch.`);
+  }
+  const results = new Array(selectedRows.length);
   const progress = {
-    total: rows.length,
+    total: selectedRows.length,
     completed: 0,
     success: 0,
     failed: 0,
@@ -539,14 +545,14 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
   let nextIndex = 0;
 
   async function worker(workerId) {
-    while (nextIndex < rows.length) {
+    while (nextIndex < selectedRows.length) {
       if (options.deadlineAt && Date.now() >= options.deadlineAt) {
         console.log(`Worker ${workerId}: time budget reached; leaving remaining boards for the next run.`);
         return;
       }
       const index = nextIndex;
       nextIndex += 1;
-      const row = rows[index];
+      const row = selectedRows[index];
       const slug = getAtsSlug(row, ats);
 
       console.log(`Worker ${workerId}: ${ats}: ${row.PreferredCompanyName} (${slug})`);
@@ -570,13 +576,13 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
       }
       printProgress(progress);
 
-      if (delayMs > 0 && nextIndex < rows.length) {
+      if (delayMs > 0 && nextIndex < selectedRows.length) {
         await sleep(delayMs);
       }
     }
   }
 
-  const workerCount = Math.min(concurrency, rows.length);
+  const workerCount = Math.min(concurrency, selectedRows.length);
   await Promise.all(Array.from({ length: workerCount }, (_, index) => worker(index + 1)));
 
   const orderedResults = results.filter(Boolean);
@@ -584,6 +590,7 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
     jobRows: orderedResults.flatMap((result) => result.jobRows),
     ingestionEvidence: orderedResults.flatMap((result) => result.ingestionEvidence || []),
     fetchLogRows: orderedResults.map((result) => result.fetchLogRow),
+    excludedBoardCount: selection.excluded.length,
   };
 }
 
@@ -720,6 +727,7 @@ if (require.main === module) {
 module.exports = {
   fetchAtsRows,
   fetchLogHeaders,
+  getCandidateRows,
   getAtsSlug,
   getAtsFetchUrl,
   fetchOneAtsRow,

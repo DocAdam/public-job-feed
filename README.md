@@ -35,6 +35,12 @@ Most roles come from public employer career boards. The pipeline collects board 
 
 The main view favors strong documentation-related matches. The full internal feed keeps lower-signal, duplicate, and review-needed records available for auditing instead of silently discarding them.
 
+Exact board exclusions are in
+`src/config/public-feed-board-exclusions.json`. The refresh applies these
+entries before it selects boards to fetch and before it merges saved rows.
+The current configuration excludes only `lever|jobgether`. It does not exclude
+other Lever boards or delete source batches and history.
+
 ### Writer-fit scores
 
 Scores are a practical sorting aid:
