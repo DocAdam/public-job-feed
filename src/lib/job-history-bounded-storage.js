@@ -13,6 +13,7 @@ const { parseRecordedTime } = require('./package-time');
 const { parseCsvRecords } = require('./csv');
 const { coverageChange } = require('./jobs-history-report');
 const { FORMAT, PROJECTION, TOP, GOOD, TABLES, ExactCatalog, encodeRow, encodeContent, decode, sha256 } = require('./job-history-storage');
+const { continuityMode, checkCoverage, extendContinuity, continuityWarnings } = require('./job-history-continuity-state');
 const q = value => `'${String(value).replace(/'/g, "''")}'`;
 const FILES = [TOP, GOOD, 'gsheet-package-manifest.json', 'SOURCE_SUMMARY.md', '09_ats_health.csv', 'README_GSHEET_PACKAGE.md', '00_start_here.csv'];
 const LIMITS = Object.freeze({ packageBytes: 32 * 1024 ** 2, recordBytes: 4 * 1024 ** 2, batchBytes: 512 * 1024,
@@ -274,6 +275,8 @@ async function createBoundedPrototype(options = {}) {
         busy = true;
         let working, inTransaction = false, stage='prepare source';
         try {
+          const continuity = await continuityMode(c);
+          if (continuity) await checkCoverage(c);
           working = await fs.mkdtemp(path.join(directory, 'package-'));
           let prepared;
           if(options.separatePreparation){
@@ -289,7 +292,8 @@ async function createBoundedPrototype(options = {}) {
           if (saved.length && saved[0].manifest !== JSON.stringify(prepared.manifest)) throw new Error('Changed source hash: explicit rebuild required');
           if (saved.length) {
             await auditPackage(c, s, limits); await auditIntegrity(c); await verifySources(prepared); stats.no_op++;
-            return { imported: false, warnings: prepared.warnings };
+            const warnings = continuity ? [...prepared.warnings, ...await continuityWarnings(c, id)] : prepared.warnings;
+            return { imported: false, warnings };
           }
           const hasMetrics=(await query(c,"SELECT 1 FROM information_schema.views WHERE table_name='snapshots'")).length>0;
           stage='prepare prospective metrics';
@@ -324,6 +328,12 @@ async function createBoundedPrototype(options = {}) {
           stage='audit integrity';
           await auditIntegrity(c,[id]);
           memoryStage('integrity audited');
+          let warnings = prepared.warnings;
+          if (continuity) {
+            stage='extend history continuity';
+            const sourceHash = s.sources.find(source => source.file === TOP).sha256;
+            warnings = [...warnings, ...await extendContinuity(c, id, sourceHash)];
+          }
           if (hasMetrics) {
             stage='refresh SQL compatibility and metrics';
             await require('./job-history-sql-compatibility').installCompatibility(c,{inTransaction:true,metricsPlan});
@@ -331,7 +341,7 @@ async function createBoundedPrototype(options = {}) {
           if (beforeCommit) await beforeCommit();
           await verifySources(prepared);
           await c.run('COMMIT'); inTransaction = false; stats.imported++;
-          return { imported: true, warnings: prepared.warnings };
+          return { imported: true, warnings };
         } catch (error) {
           // A database error can invalidate native appenders. Cleanup must not
           // hide that error or prevent the transaction rollback.

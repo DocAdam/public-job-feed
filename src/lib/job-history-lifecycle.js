@@ -3,9 +3,16 @@ const crypto = require('node:crypto');
 const { query } = require('./jobs-history');
 const { q, LIMITS } = require('./job-history-bounded-storage');
 const { PROJECTION } = require('./job-history-storage');
+const { continuityMode, checkCoverage } = require('./job-history-continuity-state');
 const RULE = 'observed-presence-1';
 
-async function installLifecycleViews(c) {
+async function installLifecycleViews(c, { continuity = false } = {}) {
+  const mode = await continuityMode(c);
+  if (mode) await checkCoverage(c);
+  const observations = mode ? 'history_continuity_lifecycle_observations' :
+    continuity ? 'history_effective_observations' : 'history_v2_observations';
+  if (mode || continuity) await c.run('CREATE OR REPLACE VIEW history_lifecycle_content_versions AS SELECT content_id, encoding FROM history_effective_content_versions');
+  else await c.run('DROP VIEW IF EXISTS history_lifecycle_content_versions');
   await c.run(`
     CREATE OR REPLACE VIEW history_ordered_runs AS
     WITH previous AS (SELECT *, row_number() OVER(ORDER BY snapshot_id) ordinal,
@@ -23,7 +30,7 @@ async function installLifecycleViews(c) {
     CREATE OR REPLACE VIEW history_presence AS
     WITH subjects AS (
       SELECT 'shortlist' stream, canonical_url_key subject_key, snapshot_id, selected_raw_row_number raw_row_number, content_id
-      FROM history_v2_observations
+      FROM ${observations}
       UNION ALL
       SELECT 'export' stream, subject_key, snapshot_id, min(raw_row_number), NULL::VARCHAR content_id
       FROM history_v2_export_rows WHERE subject_key IS NOT NULL GROUP BY subject_key,snapshot_id)
@@ -100,12 +107,14 @@ async function* lifecycleEvents(c, { stream, subject, pageRows = LIMITS.readRows
   await c.run(`CREATE TEMP TABLE ${table} AS SELECT * FROM history_event_boundaries WHERE ${filter}`);
   let cursor = null;
   try {
+    const hasContinuity = (await query(c, "SELECT 1 FROM information_schema.views WHERE table_catalog=current_database() AND table_schema='main' AND table_name='history_lifecycle_content_versions'")).length > 0;
+    const contentVersions = hasContinuity ? 'history_lifecycle_content_versions' : 'history_v2_content_versions';
   for (;;) {
     const after = cursor ? `AND (stream,subject_key,snapshot_id,event_type)>(${cursor.map(q)})` : '';
     const page = await query(c, `SELECT * FROM ${table} WHERE true ${after} ORDER BY stream,subject_key,snapshot_id,event_type LIMIT ${pageRows}`);
     if (!page.length) return;
     const ids = [...new Set(page.filter(e => e.event_type === 'version_changed').flatMap(e => [e.previous_content, e.content_id]))];
-    const versions = ids.length ? await query(c, `SELECT content_id,encoding FROM history_v2_content_versions WHERE content_id IN (${ids.map(q)})`) : [];
+    const versions = ids.length ? await query(c, `SELECT content_id,encoding FROM ${contentVersions} WHERE content_id IN (${ids.map(q)})`) : [];
     for (const event of page) {
       if (event.event_type === 'version_changed') {
         const before = versions.find(v => v.content_id === event.previous_content), now = versions.find(v => v.content_id === event.content_id);

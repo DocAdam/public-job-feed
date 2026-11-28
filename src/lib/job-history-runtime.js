@@ -83,6 +83,7 @@ async function runHistory(mode,options={}){
     const ids=format==='absent'?[]:await openRead(database,async c=>(await query(c,'SELECT snapshot_id FROM snapshots ORDER BY snapshot_id')).map(r=>r.snapshot_id));
     if(ids.some(id=>!sources.ids.includes(id)))throw new Error('Stored source snapshot is missing');
     const existing = format==='absent' ? null : (await inspect(database,root,{allowPriorDefinition:mode==='update'})).result;
+    if(mode==='build'&&existing?.continuity)throw new Error('A fresh build would discard accepted history continuity state');
     if(mode==='update'&&!existing.stale_metric_definition&&sources.ids.every(id=>ids.includes(id))){
       await verifyManifest(sources);return {...existing,mode,imported:0};
     }

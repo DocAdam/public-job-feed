@@ -5,6 +5,7 @@ const {query,summary}=require('../lib/jobs-history');
 const {validate}=require('../lib/job-history-prototype-files');
 const {auditMetrics,definitionHash}=require('../lib/historical-content-metrics');
 const {FILES,q}=require('../lib/job-history-bounded-storage');
+const {continuityWarnings}=require('../lib/job-history-continuity-state');
 if(typeof global.gc==='function')setInterval(()=>global.gc(),50).unref();
 let phase='start';
 async function main(){
@@ -14,7 +15,8 @@ async function main(){
   if(op==='compare')return openRead(database,c=>require('../lib/job-history-parity').compareSql(c,root));
   const format=await detect(database),sources=await manifest(root);
   return openRead(database,async c=>{
-    if(format==='v2'){try{await validate(c,{allowPriorDefinition});}catch(e){throw new Error('Structural audit: '+e.message,{cause:e});}}
+    let continuity;
+    if(format==='v2'){try{continuity=await validate(c,{allowPriorDefinition});}catch(e){throw new Error('Structural audit: '+e.message,{cause:e});}}
     else{const errors=await auditMetrics(c,{allowPriorDefinition});if(errors.length)throw new Error(errors.join('\n'));}
     const staleMetrics = (await query(c, `SELECT 1 FROM historical_content_metrics WHERE definition_hash <> ${q(definitionHash())} LIMIT 1`)).length > 0;
     phase='snapshot inventory';const ids=(await query(c,'SELECT snapshot_id FROM snapshots ORDER BY snapshot_id')).map(r=>r.snapshot_id);
@@ -49,6 +51,10 @@ async function main(){
     for(const [file,v] of Object.entries(header_variants))if(v.length>1)warnings.push(`${file}: ${v.length} header variants (union by name)`);
     phase='summary';const result={format,...await summary(c,format),errors:[],warnings,header_variants,
       skipped_packages:sources.skipped,pending_snapshots:sources.ids.filter(id=>!ids.includes(id))};
+    if (continuity) {
+      result.continuity = continuity;
+      warnings.push(...await continuityWarnings(c));
+    }
     if (staleMetrics) {
       result.stale_metric_definition = true;
       warnings.push('Saved historical metrics use an earlier definition. A history update recalculates them.');

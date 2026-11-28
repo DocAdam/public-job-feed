@@ -61,6 +61,21 @@ async function main() {
     assert.ok((await events(p.connection,{stream:'export',subject:job.URL})).some(e=>e.event_type==='left_public_export'&&e.snapshot_id===ids[1]));
     assert.equal(Number((await query(p.connection,"SELECT count(*) n FROM history_presence WHERE stream='export' AND snapshot_id='20260101-1200'"))[0].n),1);
     const initial = await state(p.connection);
+    const effectiveKey = 'https://fixture/effective';
+    await p.connection.run(`CREATE VIEW history_effective_observations AS
+      SELECT * REPLACE (CASE WHEN canonical_url_key=${q(job.URL)} THEN ${q(effectiveKey)} ELSE canonical_url_key END AS canonical_url_key)
+      FROM history_v2_observations`);
+    await p.connection.run('CREATE VIEW history_effective_content_versions AS SELECT * FROM history_v2_content_versions WHERE false');
+    assert.deepEqual(await state(p.connection),initial,'An effective version view alone must not affect ordinary lifecycle reads');
+    await p.connection.run('CREATE OR REPLACE VIEW history_effective_content_versions AS SELECT * FROM history_v2_content_versions');
+    await installLifecycleViews(p.connection,{continuity:true});
+    assert.deepEqual((await events(p.connection,{stream:'shortlist',subject:effectiveKey})).map(e=>[e.snapshot_id,e.event_type,e.fields]),
+      list.map(e=>[e.snapshot_id,e.event_type,e.fields]));
+    assert.equal(await lifecycleSummary(p.connection,'shortlist',job.URL),null);
+    assert.deepEqual(await events(p.connection,{stream:'export'}),initial.events.filter(e=>e.stream==='export'));
+    await installLifecycleViews(p.connection);
+    assert.deepEqual(await state(p.connection),initial,'Ordinary installation restores the original lifecycle with effective views still present');
+    await p.connection.run('DROP VIEW history_effective_content_versions; DROP VIEW history_effective_observations');
     for await(const event of lifecycleEvents(p.connection)){assert.ok(event.event_id);break;}
     assert.equal(Number((await query(p.connection,"SELECT count(*) n FROM duckdb_tables() WHERE table_name LIKE 'event_cursor_%'"))[0].n),0,'Early exit must release the temporary event cursor');
     await assert.rejects(createBoundedPrototype({ownedDirectory:p.directory,ownerToken:'wrong'}),/owner token mismatch/);

@@ -8,6 +8,7 @@ const { owner, lease, pending } = require('./job-history-prototype-owner');
 const { query, ident } = require('./jobs-history');
 const { fileHash, auditIntegrity, q, DATABASE_OPTIONS } = require('./job-history-bounded-storage');
 const { auditMetrics } = require('./historical-content-metrics');
+const { auditContinuity } = require('./job-history-continuity-state');
 async function syncDirectory(directory) {const h=await fs.open(directory,'r');try{await h.sync();}finally{await h.close();}}
 async function writeJournal(directory,value) {
   const file=path.join(directory,'operation.next');const h=await fs.open(file,'w',0o600);
@@ -128,6 +129,7 @@ async function validate(c, options) {
       if(Number((await query(c,`SELECT count(*) n FROM history_decoded_raw WHERE snapshot_id=${q(id)} AND sha256(raw_values::VARCHAR)<>raw_hash`))[0].n))throw new Error('SQL raw reconstruction mismatch');
     }
   }
+  return auditContinuity(c);
 }
 async function readJournal(directory) {
   const j=JSON.parse(await fs.readFile(path.join(directory,'operation.json'),'utf8'));

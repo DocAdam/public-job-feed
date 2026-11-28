@@ -1,5 +1,6 @@
 // Read contracts for the owned temporary prototype. No production writer dispatch.
 const { query, views, REQUIRED, RAW_TYPES, GOOD_TYPES, EXCEPTION_TYPES, type, snake, ident } = require('./jobs-history');
+const { continuityMode } = require('./job-history-continuity-state');
 const { TOP, GOOD } = require('./job-history-storage');
 const { refreshMetrics, auditMetrics } = require('./historical-content-metrics');
 const q = value => `'${String(value).replace(/'/g, "''")}'`;
@@ -9,6 +10,37 @@ const extract = (source, name) => `json_extract_string(${source}, ${q('/' + name
 const PUBLIC_OBJECTS = ['snapshots','posting_observations','snapshot_files','source_artifacts','raw_top_match_rows',
   'raw_good_job_rows','good_job_exceptions','historical_content_metrics','historical_role_metrics',
   'snapshot_summary','posting_lifecycle','daily_market_metrics'];
+async function installPostingLifecycle(c) {
+  const observations = await continuityMode(c) ? 'history_continuity_lifecycle_observations' : 'history_v2_observations';
+  // Select endpoint identities before decoding source fields. Aggregating the
+  // reconstructed wide history retains payload strings for every observation.
+  // Valid snapshot IDs sort in the same order as the v1 observed_at timestamp.
+  // Join the endpoint rows (including NULL values), rather than arg_min/arg_max,
+  // which would skip NULLs and change the original first/last contract.
+  await c.run(`CREATE OR REPLACE VIEW posting_lifecycle AS
+    WITH spans AS MATERIALIZED (
+      SELECT canonical_url_key,min(snapshot_id) first_snapshot,max(snapshot_id) last_snapshot,count(*) snapshots_seen
+      FROM ${observations} GROUP BY canonical_url_key
+    ), endpoints AS MATERIALIZED (
+      SELECT o.canonical_url_key,o.snapshot_id,r.payload_hash
+      FROM ${observations} o JOIN spans s USING(canonical_url_key)
+      JOIN history_v2_raw_rows r ON r.snapshot_id=o.snapshot_id AND r.file_name=${q(TOP)} AND r.raw_row_number=o.selected_raw_row_number
+      WHERE o.snapshot_id=s.first_snapshot OR o.snapshot_id=s.last_snapshot
+    ), fields AS MATERIALIZED (
+      SELECT x.payload_hash,json_transform(CASE WHEN x.json_suffix IS NULL THEN x.json_prefix ELSE x.json_prefix || 'null' || x.json_suffix END,
+        '{"Title":"VARCHAR","Company":"VARCHAR","Location":"VARCHAR"}') f
+      FROM history_v2_payload_texts x SEMI JOIN endpoints e USING(payload_hash)
+    ), decoded AS MATERIALIZED (
+      SELECT e.canonical_url_key,e.snapshot_id,nullif(f.Title,'') title,nullif(f.Company,'') company,nullif(f.Location,'') AS location
+      FROM endpoints e JOIN fields USING(payload_hash)
+    ) SELECT s.canonical_url_key,strptime(s.first_snapshot,'%Y%m%d-%H%M')::TIMESTAMP first_seen,
+      strptime(s.last_snapshot,'%Y%m%d-%H%M')::TIMESTAMP last_seen,s.snapshots_seen,
+      a.title first_observed_title,b.title latest_observed_title,
+      a.company first_observed_company,b.company latest_observed_company,
+      a.location first_observed_location,b.location latest_observed_location
+      FROM spans s JOIN decoded a ON a.canonical_url_key=s.canonical_url_key AND a.snapshot_id=s.first_snapshot
+      JOIN decoded b ON b.canonical_url_key=s.canonical_url_key AND b.snapshot_id=s.last_snapshot`);
+}
 async function install(c,{metricsPlan}={}) {
   // Ordered payload fields preserve the original JSON bytes. This view does not
   // store a second wide row or description. Filters can select source references
@@ -76,34 +108,7 @@ async function install(c,{metricsPlan}={}) {
     r.snapshot_id=o.snapshot_id AND r.file_name=${q(TOP)} AND r.raw_row_number=o.selected_raw_row_number
     JOIN history_v2_observation_attributes a ON a.snapshot_id=o.snapshot_id AND a.canonical_url_key=o.canonical_url_key`);
   await views(c);
-  // Select endpoint identities before decoding source fields. Aggregating the
-  // reconstructed wide history retains payload strings for every observation.
-  // Valid snapshot IDs sort in the same order as the v1 observed_at timestamp.
-  // Join the endpoint rows (including NULL values), rather than arg_min/arg_max,
-  // which would skip NULLs and change the original first/last contract.
-  await c.run(`CREATE OR REPLACE VIEW posting_lifecycle AS
-    WITH spans AS MATERIALIZED (
-      SELECT canonical_url_key,min(snapshot_id) first_snapshot,max(snapshot_id) last_snapshot,count(*) snapshots_seen
-      FROM history_v2_observations GROUP BY canonical_url_key
-    ), endpoints AS MATERIALIZED (
-      SELECT o.canonical_url_key,o.snapshot_id,r.payload_hash
-      FROM history_v2_observations o JOIN spans s USING(canonical_url_key)
-      JOIN history_v2_raw_rows r ON r.snapshot_id=o.snapshot_id AND r.file_name=${q(TOP)} AND r.raw_row_number=o.selected_raw_row_number
-      WHERE o.snapshot_id=s.first_snapshot OR o.snapshot_id=s.last_snapshot
-    ), fields AS MATERIALIZED (
-      SELECT x.payload_hash,json_transform(CASE WHEN x.json_suffix IS NULL THEN x.json_prefix ELSE x.json_prefix || 'null' || x.json_suffix END,
-        '{"Title":"VARCHAR","Company":"VARCHAR","Location":"VARCHAR"}') f
-      FROM history_v2_payload_texts x SEMI JOIN endpoints e USING(payload_hash)
-    ), decoded AS MATERIALIZED (
-      SELECT e.canonical_url_key,e.snapshot_id,nullif(f.Title,'') title,nullif(f.Company,'') company,nullif(f.Location,'') AS location
-      FROM endpoints e JOIN fields USING(payload_hash)
-    ) SELECT s.canonical_url_key,strptime(s.first_snapshot,'%Y%m%d-%H%M')::TIMESTAMP first_seen,
-      strptime(s.last_snapshot,'%Y%m%d-%H%M')::TIMESTAMP last_seen,s.snapshots_seen,
-      a.title first_observed_title,b.title latest_observed_title,
-      a.company first_observed_company,b.company latest_observed_company,
-      a.location first_observed_location,b.location latest_observed_location
-      FROM spans s JOIN decoded a ON a.canonical_url_key=s.canonical_url_key AND a.snapshot_id=s.first_snapshot
-      JOIN decoded b ON b.canonical_url_key=s.canonical_url_key AND b.snapshot_id=s.last_snapshot`);
+  await installPostingLifecycle(c);
   const metricsConnection={run:c.run.bind(c),runAndReadAll:async sql=>{
     try{return await c.runAndReadAll(sql);}
     catch(error){throw new Error(`Metric read ${sql.slice(0,180)}: ${error.message}`,{cause:error});}
@@ -123,4 +128,4 @@ async function installCompatibility(c,{inTransaction=false,metricsPlan}={}) {
   try{const result=await install(c,{metricsPlan});await c.run('COMMIT');return result;}
   catch(error){await c.run('ROLLBACK');throw error;}
 }
-module.exports = { installCompatibility, PUBLIC_OBJECTS };
+module.exports = { installCompatibility, installPostingLifecycle, PUBLIC_OBJECTS };
