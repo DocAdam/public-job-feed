@@ -1,30 +1,30 @@
 {
   "status": "passed",
-  "generation": "ae90a087-fdf6-494b-a853-5fdf80149842",
-  "database_sha256": "b581f732c32627a3313755e289f9b45d8be751fb5d347b491b4854f1d5ab1e29",
-  "source_manifest_hash": "05b5ad4b6e816172f6cb4efd36445cd7876d3123883f8a4061fde7a89a199185",
+  "generation": "4a40d30b-dd81-459a-ab44-78dbb7075ccc",
+  "database_sha256": "5a5d3339459c22420f17746f62d7b1e667ece4847bb1e166ea09312011486e1f",
+  "source_manifest_hash": "85ffb06befcaa9a4623fa052049a39ed77457d2e62b9ccd9b79e735392a3bde7",
   "format": "v2",
-  "observations": "147390",
-  "canonical_urls": "4250",
-  "job_keys": "4180",
-  "company_keys": "1818",
-  "raw_top_match_rows": "147400",
-  "raw_job_keys": "4180",
+  "observations": "148391",
+  "canonical_urls": "4383",
+  "job_keys": "4203",
+  "company_keys": "1827",
+  "raw_top_match_rows": "148401",
+  "raw_job_keys": "4203",
   "good_job_exceptions": "42",
-  "raw_good_job_rows": "128589",
+  "raw_good_job_rows": "129397",
   "duplicate_canonical_rows": "10",
-  "snapshots": "191",
+  "snapshots": "192",
   "latest": {
-    "snapshot_id": "20261126-0735",
-    "observed_at": "2026-11-26 07:35:00",
-    "total_postings": "982",
-    "good_postings": "792",
-    "remote_postings": "227",
-    "hybrid_postings": "125",
-    "onsite_postings": "595",
-    "us_remote_eligible_count": "69",
-    "company_count": 590,
-    "catalog_slug_count": 596,
+    "snapshot_id": "20261127-1022",
+    "observed_at": "2026-11-27 10:22:00",
+    "total_postings": "1001",
+    "good_postings": "808",
+    "remote_postings": "237",
+    "hybrid_postings": "136",
+    "onsite_postings": "557",
+    "us_remote_eligible_count": "78",
+    "company_count": 596,
+    "catalog_slug_count": 603,
     "ats_type_count": 7
   },
   "errors": [],
@@ -168,9 +168,9 @@
           "Source",
           "Employment Type"
         ],
-        "snapshots": 34,
+        "snapshots": 35,
         "first": "20261024-0954",
-        "last": "20261126-0735"
+        "last": "20261127-1022"
       }
     ],
     "03_top_matches_full.csv": [
@@ -322,9 +322,9 @@
           "DedupeSelectionReason",
           "DedupeGroupSize"
         ],
-        "snapshots": 34,
+        "snapshots": 35,
         "first": "20261024-0954",
-        "last": "20261126-0735"
+        "last": "20261127-1022"
       }
     ]
   },
