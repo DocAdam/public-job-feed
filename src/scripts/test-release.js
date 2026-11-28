@@ -1,9 +1,9 @@
 const nodeFs = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
-const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
+const { ensureDir, fromRoot, getTestReportsDir, readJsonFile, writeJsonFile } = require("../lib/files");
 
-const reportsDir = fromRoot("data", "jobs", "reports");
+const reportsDir = getTestReportsDir();
 const releasesDir = fromRoot("data", "jobs", "public", "releases");
 
 const requiredFiles = [

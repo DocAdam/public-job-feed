@@ -4,12 +4,12 @@ const fs = require("fs/promises");
 const path = require("path");
 const { nullableNumber } = require("../lib/number");
 const { parseCsvRecords } = require("../lib/csv");
-const { ensureDir, fromRoot, writeJsonFile } = require("../lib/files");
+const { ensureDir, fromRoot, getTestReportsDir, writeJsonFile } = require("../lib/files");
 
 const { packageIdentity, packageHash, previousPackage } = require("../lib/package-status");
 
 const packageRoot = fromRoot("data", "jobs", "gsheet-package");
-const reportsDir = path.resolve(getArgValue("--report-dir", fromRoot("data", "jobs", "reports")));
+const reportsDir = getTestReportsDir();
 const defaultPackageDir = path.join(packageRoot, "latest");
 const jobCsvName = "01_good_documentation_jobs.csv";
 const companyCoverageCsvName = "02_company_coverage.csv";

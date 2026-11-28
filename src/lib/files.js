@@ -9,6 +9,14 @@ function fromRoot(...parts) {
   return path.join(projectRoot, ...parts);
 }
 
+function getTestReportsDir() {
+  const index = process.argv.indexOf("--report-dir", 2);
+  if (index < 0) return fromRoot("data", "jobs", "reports");
+  const directory = process.argv[index + 1];
+  if (!directory || directory.startsWith("--")) throw new Error("--report-dir requires a directory");
+  return path.resolve(directory);
+}
+
 async function ensureDir(dirPath) {
   await fs.mkdir(dirPath, { recursive: true });
 }
@@ -251,6 +259,7 @@ module.exports = {
   ensureDir,
   fromRoot,
   getAvailableBytes,
+  getTestReportsDir,
   iterateLargeJsonArrayFile,
   iterateStrictLineJsonArrayFile,
   readJsonFile,

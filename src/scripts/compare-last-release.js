@@ -1,12 +1,13 @@
 const fs = require("fs/promises");
 const path = require("path");
-const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
+const { ensureDir, fromRoot, getTestReportsDir, readJsonFile, writeJsonFile } = require("../lib/files");
 
 const { packageIdentity } = require("../lib/package-status");
 const { saveRunSummary } = require("../lib/run-summary");
 
 const releasesDir = fromRoot("data", "jobs", "public", "releases");
-const reportsDir = fromRoot("data", "jobs", "reports");
+const savedReportsDir = fromRoot("data", "jobs", "reports");
+const reportsDir = getTestReportsDir();
 
 async function fileExists(filePath) {
   try {
@@ -170,18 +171,26 @@ async function main() {
   const currentRun = await packageIdentity(fromRoot("data", "jobs", "gsheet-package", "latest"));
   const packageTest = await readJsonIfExists(path.join(reportsDir, "test-gsheet-package-results.json"));
   const latestSummary = await readJsonIfExists(fromRoot("data", "jobs", "public", "public-job-feed-latest-summary.json"));
-  const coverage = await readJsonIfExists(path.join(reportsDir, "crawl-coverage-summary.json"));
+  const coverage = await readJsonIfExists(path.join(savedReportsDir, "crawl-coverage-summary.json"));
   if (packageTest?.PackageRun === currentRun && latestSummary) {
     await saveRunSummary(summaryDir, { GeneratedAt: report.GeneratedAt, PackageRun: currentRun,
       TestStatus: { PackageRows: packageTest.GoodDocumentationJobsRows },
       CrawlCoverage: { CoveragePercentOverall: coverage?.CoveragePercentOverall ?? null } }, latestSummary);
   }
 
-  const summaryNames = (await fs.readdir(summaryDir).catch((error) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  })).filter((name) => /^\d{8}-\d{4}\.json$/.test(name)).sort().reverse();
-  const summaries = await Promise.all(summaryNames.slice(0, 2).map((name) => readJsonFile(path.join(summaryDir, name))));
+  // Read saved baselines and prefer the current suite's summary for the same run.
+  const summaryFiles = new Map();
+  for (const directory of new Set([path.join(savedReportsDir, "run-summaries"), summaryDir])) {
+    const names = await fs.readdir(directory).catch((error) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const name of names.filter((name) => /^\d{8}-\d{4}\.json$/.test(name))) {
+      summaryFiles.set(name, path.join(directory, name));
+    }
+  }
+  const summaryNames = [...summaryFiles.keys()].sort().reverse().slice(0, 2);
+  const summaries = await Promise.all(summaryNames.map((name) => readJsonFile(summaryFiles.get(name))));
   if (summaries.length < 2 && releaseFolders.length < 2) {
     report.Status = "NOT_APPLICABLE";
     report.Mode = "No comparison baseline";

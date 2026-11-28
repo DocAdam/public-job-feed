@@ -1,6 +1,6 @@
 const fs = require("fs/promises");
 const path = require("path");
-const { fromRoot, ensureDir, readJsonFile, writeJsonFile } = require("../lib/files");
+const { fromRoot, ensureDir, getTestReportsDir, readJsonFile, writeJsonFile } = require("../lib/files");
 const { readJobTitles } = require("../lib/job-titles");
 const { matchTitle } = require("../lib/title-match");
 const { getTitleReview } = require("../lib/title-review");
@@ -9,7 +9,7 @@ const { scoreWriterFit } = require("../lib/writer-fit-score");
 
 const fixturePath = fromRoot("test", "writer-fit-regression.json");
 const titleListPath = fromRoot("data", "config", "job-titles.md");
-const reportsDir = fromRoot("data", "jobs", "reports");
+const reportsDir = getTestReportsDir();
 const tierRank = { A: 5, B: 4, C: 3, D: 2, F: 1 };
 
 function cleanText(value) {

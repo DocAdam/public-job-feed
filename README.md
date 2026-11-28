@@ -401,11 +401,13 @@ README, then check references and links in the same group.
 
 Node.js 26.x is the supported runtime for this checkout. Tests were run with Node.js 26.3.1. The locked SQLite dependency does not support Node.js 18. The repository intentionally keeps raw catalogs, generated packages, and operational reports separate from source code. Treat generated data as read-only unless you are running its documented workflow.
 
-Run the focused test after each source change and fix any failures before continuing. The broad suite is available through:
+Run the focused test after each source change and fix any failures before continuing. Run the full suite with:
 
 ```sh
-npm run jobs:test-all
+npm test
 ```
+
+The suite reads saved job data from this checkout and prints the path to its temporary reports. The refresh uses `npm run jobs:test-all` to save its validation reports under `data/jobs/reports/`.
 
 ## Scope
 

@@ -1,7 +1,7 @@
 const fs = require("fs/promises");
 const path = require("path");
 const assert = require("node:assert/strict");
-const { ensureDir, fromRoot, writeJsonFile } = require("../lib/files");
+const { ensureDir, getTestReportsDir, writeJsonFile } = require("../lib/files");
 const { normalizeAshbyJob, normalizeGreenhouseJob, normalizeLeverJob, normalizeWorkdayJob } = require("../lib/jobs-normalize");
 const { buildSimplePublicRow } = require("../lib/simple-public-export");
 const { buildJobExportArtifacts } = require("../lib/job-export");
@@ -10,8 +10,7 @@ const { toConsumerJob } = require("../lib/job-finder-consumer");
 const { displayCompanyName } = require("../lib/substack-full-report");
 const onsiteNegationFixture = require("./fixtures/greenhouse-onsite-negation.json");
 
-const reportIndex = process.argv.indexOf("--report-dir");
-const reportsDir = reportIndex >= 0 ? path.resolve(process.argv[reportIndex + 1]) : fromRoot("data", "jobs", "reports");
+const reportsDir = getTestReportsDir();
 const reportRunDate = "2026-07-05T21:22:00.000Z";
 
 const context = {

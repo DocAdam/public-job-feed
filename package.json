@@ -5,7 +5,7 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "node src/scripts/run-test-suite.js",
+    "test": "node src/scripts/run-test-suite.js --temporary-reports",
     "titles:analyze": "node src/scripts/analyze-job-titles.js",
     "jobs:fetch-sample": "node src/scripts/fetch-sample-jobs.js",
     "jobs:probe-talentbrew": "node src/scripts/probe-talentbrew-board.js",
