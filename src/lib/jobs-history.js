@@ -238,12 +238,19 @@ async function audit(c, scanResult) {
   errors.push(...await auditMetrics(c));
   return errors;
 }
-async function summary(c) {
+async function summary(c, format) {
+  // Layout 3 saves the selected row's job key in raw metadata. Read that
+  // narrow field without decoding the full observation archive for DISTINCT.
+  const jobKeys = format === 'v2'
+    ? ['job_keys', `history_v2_observations o JOIN history_v2_raw_rows r
+        ON r.snapshot_id=o.snapshot_id AND r.raw_row_number=o.selected_raw_row_number AND r.file_name=${sql(FILES[0])}`,
+      "count(DISTINCT nullif(json_extract_string(r.metadata,'/job_key'),''))"]
+    : ['job_keys','posting_observations','count(DISTINCT job_key)'];
   // One scalar per query bounds wide compatibility-view plans at full history.
   const result={};
   for(const [name,table,expression] of [
     ['observations','posting_observations','count(*)'],['canonical_urls','posting_observations','count(DISTINCT canonical_url_key)'],
-    ['job_keys','posting_observations','count(DISTINCT job_key)'],['company_keys','posting_observations','count(DISTINCT company_key)'],
+    jobKeys,['company_keys','posting_observations','count(DISTINCT company_key)'],
     ['raw_top_match_rows','raw_top_match_rows','count(*)'],['raw_job_keys','raw_top_match_rows','count(DISTINCT job_key)'],
     ['good_job_exceptions','good_job_exceptions','count(*)'],['raw_good_job_rows','raw_good_job_rows','count(*)'],
     ['duplicate_canonical_rows','snapshots','coalesce(sum(duplicate_canonical_row_count),0)'],['snapshots','snapshots','count(*)']]){
