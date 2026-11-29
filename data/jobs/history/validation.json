@@ -1,30 +1,30 @@
 {
   "status": "passed",
-  "generation": "4a40d30b-dd81-459a-ab44-78dbb7075ccc",
-  "database_sha256": "5a5d3339459c22420f17746f62d7b1e667ece4847bb1e166ea09312011486e1f",
-  "source_manifest_hash": "85ffb06befcaa9a4623fa052049a39ed77457d2e62b9ccd9b79e735392a3bde7",
+  "generation": "ae23318a-1451-4988-b107-5fe93db80a2e",
+  "database_sha256": "c14420b3a6902a8a4b0e00cbd798b8adf7d0ecf91f37c04ba40e935b02a0e41e",
+  "source_manifest_hash": "9459692d3e0cb87222ad18b8f438375647a2a579f2ec1a97bf2f8461222fd140",
   "format": "v2",
-  "observations": "148391",
-  "canonical_urls": "4383",
-  "job_keys": "4203",
-  "company_keys": "1827",
-  "raw_top_match_rows": "148401",
-  "raw_job_keys": "4203",
+  "observations": "149353",
+  "canonical_urls": "4390",
+  "job_keys": "4210",
+  "company_keys": "1830",
+  "raw_top_match_rows": "149363",
+  "raw_job_keys": "4210",
   "good_job_exceptions": "42",
-  "raw_good_job_rows": "129397",
+  "raw_good_job_rows": "130202",
   "duplicate_canonical_rows": "10",
-  "snapshots": "192",
+  "snapshots": "193",
   "latest": {
-    "snapshot_id": "20261127-1022",
-    "observed_at": "2026-11-27 10:22:00",
-    "total_postings": "1001",
-    "good_postings": "808",
-    "remote_postings": "237",
+    "snapshot_id": "20261128-0758",
+    "observed_at": "2026-11-28 07:58:00",
+    "total_postings": "962",
+    "good_postings": "805",
+    "remote_postings": "198",
     "hybrid_postings": "136",
-    "onsite_postings": "557",
-    "us_remote_eligible_count": "78",
-    "company_count": 596,
-    "catalog_slug_count": 603,
+    "onsite_postings": "554",
+    "us_remote_eligible_count": "75",
+    "company_count": 600,
+    "catalog_slug_count": 607,
     "ats_type_count": 7
   },
   "errors": [],
@@ -168,9 +168,9 @@
           "Source",
           "Employment Type"
         ],
-        "snapshots": 35,
+        "snapshots": 36,
         "first": "20261024-0954",
-        "last": "20261127-1022"
+        "last": "20261128-0758"
       }
     ],
     "03_top_matches_full.csv": [
@@ -322,9 +322,9 @@
           "DedupeSelectionReason",
           "DedupeGroupSize"
         ],
-        "snapshots": 35,
+        "snapshots": 36,
         "first": "20261024-0954",
-        "last": "20261127-1022"
+        "last": "20261128-0758"
       }
     ]
   },
@@ -341,5 +341,12 @@
       "dashboardPackageRun": "20261118-0846"
     }
   ],
-  "pending_snapshots": []
+  "pending_snapshots": [],
+  "continuity": {
+    "version": 1,
+    "base_generation": "02bfd998-4441-44e6-b9f1-91743a40b1f7",
+    "timeline_sha256": "da5f5a176d8b817abf047b371ec75fcb58d95b5482bc0bbcacf9faae4e059758",
+    "mapped": 8030,
+    "unresolved": 0
+  }
 }
