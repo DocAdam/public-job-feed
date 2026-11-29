@@ -1,6 +1,7 @@
 const path = require("path");
 const { rowsToCsv } = require("../lib/csv");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile, writeTextFile } = require("../lib/files");
+const { filterExcludedBoards, getRowBoardKey } = require("../lib/public-feed-board-exclusions");
 
 const statePath = fromRoot("data", "jobs", "state", "board-state.json");
 const manifestPath = fromRoot("data", "catalogs", "catalog-manifest.json");
@@ -122,6 +123,23 @@ function validateFreshnessSummary(summary) {
   return issues;
 }
 
+function compareCatalogWithState(boardCatalog, boards) {
+  const { included } = filterExcludedBoards(boardCatalog);
+  const active = boards.filter((board) => board.Active);
+  const catalogEligible = included.filter((board) => board.FetchEligible);
+  const stateEligible = active.filter((board) => board.FetchEligible);
+  const expectedKeys = new Set(catalogEligible.map((board) => getRowBoardKey(board)));
+  const stateKeys = new Set(stateEligible.map((board) => getRowBoardKey(board)));
+  const missing = [...expectedKeys].filter((key) => !stateKeys.has(key));
+  const unexpected = [...stateKeys].filter((key) => !expectedKeys.has(key));
+  const issues = [];
+  if (included.length !== active.length) issues.push("feed catalog board count does not match active state rows");
+  if (catalogEligible.length !== stateEligible.length) issues.push("feed catalog fetch-eligible count does not match state rows");
+  if (missing.length) issues.push(`Missing eligible boards (${missing.length}): ${missing.slice(0, 5).join(", ")}`);
+  if (unexpected.length) issues.push(`Unexpected eligible boards (${unexpected.length}): ${unexpected.slice(0, 5).join(", ")}`);
+  return { boardCount: included.length, fetchEligibleCount: catalogEligible.length, issues };
+}
+
 async function main() {
   const [state, manifest, boardCatalog] = await Promise.all([
     readJsonFile(statePath),
@@ -138,9 +156,8 @@ async function main() {
   const consistencyIssues = rows.flatMap((row) => validateFreshnessSummary(row).map((issue) => `${row.ATS}: ${issue}`));
   if (Number(state.ActiveBoardCount) !== overall.ActiveBoards) consistencyIssues.push("state ActiveBoardCount does not match active rows");
   if (Number(state.FetchEligibleBoardCount) !== overall.FetchEligibleBoards) consistencyIssues.push("state FetchEligibleBoardCount does not match eligible rows");
-  const catalogFetchEligible = boardCatalog.filter((row) => row.FetchEligible).length;
-  if (boardCatalog.length !== overall.ActiveBoards) consistencyIssues.push("catalog board count does not match active state rows");
-  if (catalogFetchEligible !== overall.FetchEligibleBoards) consistencyIssues.push("catalog fetch-eligible count does not match state rows");
+  const feedCatalog = compareCatalogWithState(boardCatalog, state.Boards);
+  consistencyIssues.push(...feedCatalog.issues);
   const report = {
     GeneratedAt: generatedAt,
     StateGeneratedAt: state.GeneratedAt || null,
@@ -152,7 +169,9 @@ async function main() {
     ByATS: rows.slice(1),
     CatalogSources: manifest.Sources || [],
     CatalogBoardCount: boardCatalog.length,
-    CatalogFetchEligibleBoardCount: catalogFetchEligible,
+    CatalogFetchEligibleBoardCount: boardCatalog.filter((row) => row.FetchEligible).length,
+    FeedCatalogBoardCount: feedCatalog.boardCount,
+    FeedCatalogFetchEligibleBoardCount: feedCatalog.fetchEligibleCount,
     ConsistencyStatus: consistencyIssues.length ? "FAIL" : "PASS",
     ConsistencyIssues: consistencyIssues,
   };
@@ -167,6 +186,8 @@ async function main() {
     "",
     `- Fetch-eligible boards: ${overall.FetchEligibleBoards}`,
     `- Catalog boards: ${report.CatalogBoardCount}`,
+    `- Catalog boards after feed exclusions: ${report.FeedCatalogBoardCount}`,
+    `- Fetch-eligible catalog boards after feed exclusions: ${report.FeedCatalogFetchEligibleBoardCount}`,
     `- Attempted at least once: ${overall.AttemptedBoards} (${overall.AttemptCoveragePercent}%)`,
     `- Attempts in the last 7 days: ${overall.Checked7Days} (${overall.Fresh7DayPercent}%)`,
     `- Successful snapshots in the last 7 days: ${overall.SuccessfulSnapshots7Days} (${overall.SuccessfulSnapshot7DayPercent}%)`,
@@ -212,4 +233,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, summarize, validateFreshnessSummary, failureBreakdown };
+module.exports = { main, summarize, validateFreshnessSummary, failureBreakdown, compareCatalogWithState };

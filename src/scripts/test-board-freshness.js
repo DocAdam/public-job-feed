@@ -1,6 +1,6 @@
 const assert = require("assert");
 const { fromRoot, readJsonFile } = require("../lib/files");
-const { summarize, validateFreshnessSummary, failureBreakdown } = require("./report-board-freshness");
+const { summarize, validateFreshnessSummary, failureBreakdown, compareCatalogWithState } = require("./report-board-freshness");
 
 function board(overrides = {}) {
   return {
@@ -42,6 +42,23 @@ async function main() {
   const invalid = { ...summary, FetchEligibleBoards: 5 };
   assert.ok(validateFreshnessSummary(invalid).length >= 2);
 
+  const excluded = board({ ATS: "lever", BoardKey: "lever|jobgether" });
+  const included = board({ ATS: "lever", BoardKey: "lever|jobgether-other" });
+  const other = board({ ATS: "lever", BoardKey: "lever|another-employer" });
+  const fixtureCatalog = [excluded, included, other];
+  assert.deepStrictEqual(compareCatalogWithState(fixtureCatalog, [included, other]), {
+    boardCount: 2, fetchEligibleCount: 2, issues: [],
+  });
+  assert.ok(compareCatalogWithState(fixtureCatalog, [other]).issues.includes(
+    "Missing eligible boards (1): lever|jobgether-other",
+  ));
+  // An unexpected active board cannot hide a missing board by keeping counts equal.
+  const { issues } = compareCatalogWithState(fixtureCatalog, [other, excluded]);
+  assert.deepStrictEqual(issues, [
+    "Missing eligible boards (1): lever|jobgether-other",
+    "Unexpected eligible boards (1): lever|jobgether",
+  ]);
+
   const [state, catalog] = await Promise.all([
     readJsonFile(fromRoot("data", "jobs", "state", "board-state.json")),
     readJsonFile(fromRoot("data", "catalogs", "crawl", "board-catalog.json")),
@@ -50,8 +67,7 @@ async function main() {
   assert.deepEqual(validateFreshnessSummary(live), []);
   assert.equal(live.ActiveBoards, Number(state.ActiveBoardCount));
   assert.equal(live.FetchEligibleBoards, Number(state.FetchEligibleBoardCount));
-  assert.equal(live.ActiveBoards, catalog.length);
-  assert.equal(live.FetchEligibleBoards, catalog.filter((row) => row.FetchEligible).length);
+  assert.deepStrictEqual(compareCatalogWithState(catalog, state.Boards).issues, []);
   console.log("Board freshness consistency tests passed.");
 }
 
