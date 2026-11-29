@@ -231,6 +231,12 @@ the daily workflow. It writes `history-backup-only.json` and
 `history-backup-only.md` in `data/jobs/reports/`. A failure gives a nonzero exit
 code and retains the prior accepted-backup record.
 
+For continuity adoption, keep the verified backup of the source generation
+available during cutover and rollback. After cutover, use `plan-backup` to
+identify the exact new generation and SHA-256. Run the backup-only command
+under separate approval and compare its verified result with both values.
+See [History continuity cutover](history-continuity-cutover.md).
+
 The October 24 attempt failed the final inventory check because its pending
 bundle contained 3,304 extra AppleDouble files. The original failed result and
 candidate remain evidence. The exact process that created these files is not
