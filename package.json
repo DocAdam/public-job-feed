@@ -111,6 +111,8 @@
     "jobs:test-history-finalization": "node src/scripts/test-history-package-finalization.js",
     "jobs:history-update": "node src/scripts/jobs-history.js update",
     "jobs:history-audit": "node src/scripts/jobs-history.js audit",
+    "jobs:history-continuity-cutover": "node src/scripts/cutover-history-continuity.js",
+    "jobs:test-history-continuity-cutover": "node src/scripts/test-history-continuity-cutover.js",
     "jobs:test-history": "node src/scripts/test-jobs-history.js",
     "jobs:history-report": "node src/scripts/report-jobs-history.js",
     "jobs:test-history-content": "node src/scripts/test-history-content.js",

@@ -2,6 +2,7 @@
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const {syncDirectory}=require('./batch-maintenance');
 const active=new WeakSet();
 async function regular(file,{missing=false}={}){
   const absolute=path.resolve(file);
@@ -39,6 +40,7 @@ async function withLease(database,fn,{lease,recovery=false}={}){
     try{
       if(await exists(file)){
         await regular(file);const old=JSON.parse(await fs.readFile(file,'utf8'));
+        if(old.continuityCutover)throw new Error('Use continuity rollback for the interrupted cutover lock');
         if(!Number.isSafeInteger(old.pid)||old.pid<=0||typeof old.nonce!=='string')throw new Error('Unknown lock owner; manual review required');
         try{process.kill(old.pid,0);throw new Error('History owner is still active');}catch(e){if(e.code!=='ESRCH')throw e;}
         if(JSON.parse(await fs.readFile(file,'utf8')).nonce!==old.nonce)throw new Error('History lease changed');
@@ -59,4 +61,53 @@ async function withLease(database,fn,{lease,recovery=false}={}){
     if(recoveryHandle){await recoveryHandle.close();await fs.unlink(guard);}
   }
 }
-module.exports={regular,exists,noWal,pending,withLease,assertLease};
+// Used only inside the continuity transaction's kernel lock. Publish the
+// complete owner record atomically so a killed process leaves a usable receipt.
+async function claimContinuityLock(file, owner) {
+  const temp = file + '.claim-' + crypto.randomUUID();
+  const handle = await fs.open(temp, 'wx', 0o600);
+  try {
+    try { await handle.writeFile(JSON.stringify(owner)); await handle.sync(); }
+    finally { await handle.close(); }
+    await fs.link(temp, file);
+    await syncDirectory(path.dirname(file));
+  } finally { await fs.unlink(temp); }
+}
+
+async function reclaimContinuityLock(file, operationId) {
+  if (!await exists(file)) return;
+  await regular(file);
+  const old = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (old.continuityCutover !== operationId || !Number.isSafeInteger(old.pid) || old.pid < 1 ||
+      typeof (old.nonce ?? old.token) !== 'string') throw new Error('Unrelated or invalid lock owner; preserve the lock for review');
+  try { process.kill(old.pid, 0); }
+  catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+    // The kernel cutover lock serializes reclaimers. Other paths use exclusive
+    // creation and cannot replace this owner while its lock is still present.
+    await fs.unlink(file);
+    return;
+  }
+  throw new Error('Continuity lock owner is still active');
+}
+
+async function withContinuityLease(database, operationId, action, { rollback = false } = {}) {
+  await regular(database);
+  const file = database + '.history-lock';
+  const guard = database + '.history-recovery-lock';
+  if (await exists(guard)) throw new Error('History recovery is active');
+  if (rollback) await reclaimContinuityLock(file, operationId);
+  const lease = { database, nonce: crypto.randomUUID() };
+  await claimContinuityLock(file, { pid: process.pid, nonce: lease.nonce, continuityCutover: operationId });
+  active.add(lease);
+  try {
+    if (await exists(guard)) throw new Error('History recovery is active');
+    if (!rollback) await pending(database);
+    return await action(lease);
+  } finally {
+    await assertLease(lease, database);
+    active.delete(lease);
+    await fs.unlink(file);
+  }
+}
+module.exports={regular,exists,noWal,pending,withLease,assertLease,withContinuityLease,claimContinuityLock,reclaimContinuityLock};

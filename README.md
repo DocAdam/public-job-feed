@@ -325,6 +325,9 @@ migration and recovery require a separate reviewed operation. Keep source
 packages and recovery records. Do not replace newer accepted history with an
 older backup that contains fewer snapshots.
 
+For approval, cutover, and rollback steps, see
+[History continuity cutover](docs/history-continuity-cutover.md).
+
 The October 23, 2026 feed initially completed, but history failed on a saved
 package manifest hash mismatch. Backup did not run. The
 [dated checkpoint](docs/plans/history-checkpoint-2026-10-23.md) preserves that

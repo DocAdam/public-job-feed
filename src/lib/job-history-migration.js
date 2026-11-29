@@ -91,7 +91,7 @@ async function render(c,generatedAt){
   const {query}=require('./jobs-history'),{renderReport}=require('./jobs-history-report');
   return renderReport({metrics:await query(c,'SELECT * FROM historical_content_metrics'),roles:await query(c,'SELECT * FROM historical_role_metrics'),generatedAt}).markdown;
 }
-async function replaceHistory({database,candidate,root,sources,oldHash,newHash,codeHash,control,controlHash,operationId,lease,kind,at=async()=>{},limits}){
+async function replaceHistory({database,candidate,root,sources,oldHash,newHash,codeHash,control,controlHash,operationId,lease,kind,at=async()=>{},checkCandidate,limits}){
   database=path.resolve(database);candidate=path.resolve(candidate);await assertLease(lease,database);
   await closed(database);await closed(candidate);await diskGuard(database,limits);await runtime.verifyManifest(sources);
   if(newHash&&await fileHash(candidate)!==newHash)throw new Error('Approved candidate changed');
@@ -99,6 +99,7 @@ async function replaceHistory({database,candidate,root,sources,oldHash,newHash,c
   if(controlHash&&await fileHash(control)!==controlHash)throw new Error('Approved control changed');
   if((await exists(database)?await fileHash(database):null)!==oldHash)throw new Error('Active database changed');
   const checked=await runtime.inspect(candidate,root);if(checked.result.pending_snapshots.length)throw new Error('Candidate is incomplete');
+  if(checkCandidate)await checkCandidate(checked.result);
   const id=operationId||crypto.randomUUID(),loc=locations(database,id),targets=companions(database);
   await regular(loc.directory,{missing:true});await fs.mkdir(path.dirname(loc.directory),{recursive:true});await fs.mkdir(loc.directory);
   const j={version:1,id,database,root,kind,state:'preparing',oldHash,newHash:await fileHash(candidate),sources,companions:{},code:await codeManifest(),runtime:{node:process.version,duckdb:require('@duckdb/node-api/package.json').version},created_at:new Date().toISOString()};
@@ -145,6 +146,7 @@ async function recoverHistory(database,{rollback=false,at=async()=>{}}={}){
   return withLease(database,async lease=>{
     await closed(database);const file=journalPath(database);await regular(file);
     const j=JSON.parse(await fs.readFile(file,'utf8'));
+    if(j.kind==='continuity')throw new Error('Use the continuity cutover command for continuity recovery');
     if(j.version!==1||j.database!==database||!['prepared','replaced','accepted','rolled_back','rolling_back'].includes(j.state))throw new Error('Invalid recovery record');
     const loc=locations(database,j.id),targets=companions(database);
     if(!/^[a-f0-9]{64}$/.test(j.newHash)||(j.oldHash!==null&&!/^[a-f0-9]{64}$/.test(j.oldHash)))throw new Error('Invalid recovery hashes');
