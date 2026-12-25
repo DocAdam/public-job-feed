@@ -1,12 +1,19 @@
+const perf = require("../lib/run-performance");
+const boardPilot = require("../lib/board-cooperative-pilot");
+const { withBatchRun } = require("../lib/batch-run");
+const { boardDiagnostic, redactText, safeUrl } = require("../lib/failure-diagnostics");
+const { collectIngestionEvidence, mergeIngestionEvidence } = require("../lib/ingestion-evidence");
+const { getStablePostingIdentity, isWorkdayPosting } = require("../lib/job-dedupe");
 const fs = require("fs/promises");
 const path = require("path");
-const { fetchAshbyBoard, getAshbyFetchUrl, getAshbySlugFromUrl } = require("../lib/ats/ashby");
+const { fetchAshbyBoard, validateAshbyResponse, getAshbyFetchUrl, getAshbySlugFromUrl } = require("../lib/ats/ashby");
 const {
   fetchGreenhouseBoard,
+  validateGreenhouseResponse,
   getGreenhouseFetchUrl,
   getGreenhouseSlugFromUrl,
 } = require("../lib/ats/greenhouse");
-const { fetchLeverBoard, getLeverFetchUrl, getLeverSlugFromUrl } = require("../lib/ats/lever");
+const { fetchLeverBoard, validateLeverResponse, getLeverFetchUrl, getLeverSlugFromUrl } = require("../lib/ats/lever");
 const {
   fetchWorkdayBoard,
   getWorkdayBoardUrl,
@@ -27,7 +34,9 @@ const {
 } = require("../lib/ats/icims");
 const { rowsToCsv } = require("../lib/csv");
 const { classifyFetchError } = require("../lib/ats-error-classification");
-const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
+const { ensureDir, fromRoot, readJsonFile, writeJsonFile: rawWriteJsonFile, writeLargeJsonArrayFile: rawWriteLargeJsonArrayFile } = require("../lib/files");
+async function writeJsonFile(file, value) { boardPilot.assertBatchWrite(path.dirname(file)); return rawWriteJsonFile(file, value); }
+async function writeLargeJsonArrayFile(file, value) { boardPilot.assertBatchWrite(path.dirname(file)); return rawWriteLargeJsonArrayFile(file, value); }
 const {
   badRowsHeaders,
   bucketSummaryHeaders,
@@ -43,6 +52,7 @@ const {
   writerFitSummaryHeaders,
 } = require("../lib/job-export");
 const { readJobTitles } = require("../lib/job-titles");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 const {
   normalizeAshbyJob,
   normalizeBambooHRJob,
@@ -73,6 +83,12 @@ const fetchLogHeaders = [
 ];
 
 const supportedAts = ["ashby", "greenhouse", "lever", "workday", "bamboohr", "icims"];
+// The probe uses the same response rules as the three single-request collectors.
+const singleResponseValidators = new Map([
+  ["ashby", validateAshbyResponse],
+  ["greenhouse", validateGreenhouseResponse],
+  ["lever", validateLeverResponse],
+]);
 const bestEffortAts = new Set(["workday", "bamboohr", "icims"]);
 
 function getArgValue(name, fallback) {
@@ -127,6 +143,7 @@ async function readJsonIfExists(filePath, fallback) {
 }
 
 async function writeCsv(filePath, headers, rows) {
+  boardPilot.assertBatchWrite(path.dirname(filePath));
   await fs.writeFile(filePath, rowsToCsv(headers, rows), "utf8");
 }
 
@@ -355,6 +372,7 @@ function getOutputPaths(batchDir) {
   return {
     publicFeedCsv: path.join(batchDir, "public-job-feed-batch.csv"),
     publicFeedJson: path.join(batchDir, "public-job-feed-batch.json"),
+    ingestionEvidenceJson: path.join(batchDir, "ingestion-evidence-v1.json"),
     summaryCsv: path.join(batchDir, "jobs-batch-summary.csv"),
     summaryJson: path.join(batchDir, "jobs-batch-summary.json"),
     fetchLogCsv: path.join(batchDir, "jobs-batch-fetch-log.csv"),
@@ -378,7 +396,7 @@ function getOutputPaths(batchDir) {
 
 function getCandidateRows(crawlQueue, ats, priority, limit, offset) {
   const bestAts = ats.toLowerCase();
-  return crawlQueue
+  return filterExcludedBoards(crawlQueue, bestAts).included
     .filter((row) => {
       if (!supportedAts.includes(bestAts)) {
         return false;
@@ -425,14 +443,21 @@ function mergeJobs(existingRows, newRows) {
   const byKey = new Map();
 
   for (const row of [...existingRows, ...newRows]) {
-    const key = row.JobKey || `${row.ATS}:${row.RawJobId || row.URL || row.CompanyKey}:${row.Title}`;
+    const identity = getStablePostingIdentity(row);
+    // An unresolved Workday observation must survive even when its saved JobKey repeats.
+    if (!identity && isWorkdayPosting(row)) {
+      byKey.set(Symbol(), row);
+      continue;
+    }
+    const key = identity ? JSON.stringify([identity.source, identity.postingId])
+      : row.JobKey || `${row.ATS}:${row.RawJobId || row.URL || row.CompanyKey}:${row.Title}`;
     byKey.set(key, row);
   }
 
   return Array.from(byKey.values());
 }
 
-async function fetchOneAtsRow(row, ats, titleRecords) {
+async function fetchOneAtsRow(row, ats, titleRecords, workers) {
   const fetchedAt = new Date().toISOString();
   const slug = getAtsSlug(row, ats);
   const fetchUrl = getAtsFetchUrl(ats, slug, row);
@@ -447,7 +472,7 @@ async function fetchOneAtsRow(row, ats, titleRecords) {
         Company: row.PreferredCompanyName || "",
         CompanyKey: row.CompanyKey || "",
         CatalogSlug: slug,
-        BoardURL: boardUrl,
+        BoardURL: safeUrl(boardUrl),
         FetchURL: "",
         FetchEndpoint: "",
         Status: "skipped",
@@ -461,38 +486,36 @@ async function fetchOneAtsRow(row, ats, titleRecords) {
   }
 
   try {
-    const result = await fetchAtsBoard(ats, slug, row);
+    const fetchStart = workers && perf.tick();
+    let result;
+    try { result = await fetchAtsBoard(ats, slug, row); }
+    finally { if (workers) workers.SumWorkerFetchMs += perf.tick() - fetchStart; }
     const jobs = result.jobs;
     const status = jobs.length > 0 ? "success" : "empty";
-    const jobRows = jobs.map((job) =>
-      normalizeAtsJob(
-        ats,
-        job,
-        {
-          company: row.PreferredCompanyName || "",
-          companyKey: row.CompanyKey || "",
-          catalogSlug: slug,
-          boardUrl,
-          fetchUrl: result.fetchUrl,
-          fetchedAt,
-        },
-        titleRecords
-      )
-    );
+    const context = { company: row.PreferredCompanyName || "", companyKey: row.CompanyKey || "", catalogSlug: slug,
+      boardUrl, fetchUrl: result.fetchUrl, fetchedAt };
+    const normalizeStart = workers && perf.tick();
+    let jobRows;
+    try {
+      jobRows = jobs.map(job => normalizeAtsJob(ats, job, context, titleRecords));
+      if (workers) workers.RecordsNormalized += jobRows.length;
+    } finally { if (workers) workers.SumWorkerNormalizationMs += perf.tick() - normalizeStart; }
 
     return {
       jobRows,
+      ingestionEvidence: jobs.map((job, index) => collectIngestionEvidence(job, jobRows[index], context)),
       fetchLogRow: {
         ATS: ats,
         Company: row.PreferredCompanyName || "",
         CompanyKey: row.CompanyKey || "",
         CatalogSlug: slug,
-        BoardURL: boardUrl,
-        FetchURL: result.fetchUrl,
-        FetchEndpoint: result.fetchUrl,
+        BoardURL: safeUrl(boardUrl),
+        FetchURL: safeUrl(result.fetchUrl),
+        FetchEndpoint: safeUrl(result.fetchUrl),
         Status: status,
         HttpStatus: result.httpStatus,
         JobCount: jobs.length,
+        ...(result.pagination ? { Pagination: result.pagination } : {}),
         Error: "",
         ErrorClass: "",
         FetchedAt: fetchedAt,
@@ -506,13 +529,14 @@ async function fetchOneAtsRow(row, ats, titleRecords) {
         Company: row.PreferredCompanyName || "",
         CompanyKey: row.CompanyKey || "",
         CatalogSlug: slug,
-        BoardURL: boardUrl,
-        FetchURL: fetchUrl,
-        FetchEndpoint: fetchUrl,
+        BoardURL: safeUrl(boardUrl),
+        FetchURL: safeUrl(fetchUrl),
+        FetchEndpoint: safeUrl(fetchUrl),
         Status: "failed",
         HttpStatus: error.status || "",
         JobCount: 0,
-        Error: error.message,
+        Error: redactText(error.message),
+        Diagnostic: boardDiagnostic(ats, slug, getAtsSourceUrl(row, ats) || boardUrl, fetchUrl, error, fetchedAt),
         ErrorClass: classifyFetchError(ats, error),
         FetchedAt: fetchedAt,
       },
@@ -529,9 +553,14 @@ function printProgress(progress) {
 }
 
 async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, options = {}) {
-  const results = new Array(rows.length);
+  const selection = filterExcludedBoards(rows, ats);
+  const selectedRows = selection.included;
+  if (selection.excluded.length > 0) {
+    console.log(`Excluded ${selection.excluded.length} configured board(s) before fetch.`);
+  }
+  const results = new Array(selectedRows.length);
   const progress = {
-    total: rows.length,
+    total: selectedRows.length,
     completed: 0,
     success: 0,
     failed: 0,
@@ -542,18 +571,18 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
   let nextIndex = 0;
 
   async function worker(workerId) {
-    while (nextIndex < rows.length) {
+    while (nextIndex < selectedRows.length) {
       if (options.deadlineAt && Date.now() >= options.deadlineAt) {
         console.log(`Worker ${workerId}: time budget reached; leaving remaining boards for the next run.`);
         return;
       }
       const index = nextIndex;
       nextIndex += 1;
-      const row = rows[index];
+      const row = selectedRows[index];
       const slug = getAtsSlug(row, ats);
 
       console.log(`Worker ${workerId}: ${ats}: ${row.PreferredCompanyName} (${slug})`);
-      const result = await fetchOneAtsRow(row, ats, titleRecords);
+      const result = await fetchOneAtsRow(row, ats, titleRecords, options.workers);
       results[index] = result;
 
       const status = result.fetchLogRow.Status;
@@ -573,29 +602,36 @@ async function fetchAtsRows(rows, ats, titleRecords, delayMs, concurrency, optio
       }
       printProgress(progress);
 
-      if (delayMs > 0 && nextIndex < rows.length) {
+      if (delayMs > 0 && nextIndex < selectedRows.length) {
         await sleep(delayMs);
       }
     }
   }
 
-  const workerCount = Math.min(concurrency, rows.length);
+  const workerCount = Math.min(concurrency, selectedRows.length);
   await Promise.all(Array.from({ length: workerCount }, (_, index) => worker(index + 1)));
 
   const orderedResults = results.filter(Boolean);
   return {
     jobRows: orderedResults.flatMap((result) => result.jobRows),
+    ingestionEvidence: orderedResults.flatMap((result) => result.ingestionEvidence || []),
     fetchLogRows: orderedResults.map((result) => result.fetchLogRow),
+    excludedBoardCount: selection.excluded.length,
   };
 }
 
-async function writeBatchOutputs(outputPaths, artifacts) {
-  await writeCsv(outputPaths.publicFeedCsv, publicFeedHeaders, toCsvRows(artifacts.publicFeedRows));
-  await writeJsonFile(outputPaths.publicFeedJson, artifacts.publicFeedRows);
-  await writeCsv(outputPaths.summaryCsv, summaryHeaders, [artifacts.summary]);
-  await writeJsonFile(outputPaths.summaryJson, artifacts.summary);
+async function writeBatchOutputs(outputPaths, artifacts, { includePublicFeedCsv = false } = {}) {
+  boardPilot.assertBatchWrite(path.dirname(outputPaths.summaryJson));
   await writeCsv(outputPaths.fetchLogCsv, fetchLogHeaders, artifacts.fetchLogRows);
   await writeJsonFile(outputPaths.fetchLogJson, artifacts.fetchLogRows);
+
+  if (includePublicFeedCsv) {
+    await writeCsv(outputPaths.publicFeedCsv, publicFeedHeaders, toCsvRows(artifacts.publicFeedRows));
+  }
+  await writeLargeJsonArrayFile(outputPaths.publicFeedJson, artifacts.publicFeedRows);
+  if (artifacts.ingestionEvidence) await writeLargeJsonArrayFile(outputPaths.ingestionEvidenceJson, artifacts.ingestionEvidence);
+  await writeCsv(outputPaths.summaryCsv, summaryHeaders, [artifacts.summary]);
+  await writeJsonFile(outputPaths.summaryJson, artifacts.summary);
   await writeCsv(outputPaths.titleBucketSummaryCsv, bucketSummaryHeaders, artifacts.bucketSummaryRows);
   await writeJsonFile(outputPaths.titleBucketSummaryJson, artifacts.bucketSummaryRows);
   await writeCsv(outputPaths.remoteSummaryCsv, remoteSummaryHeaders, artifacts.remoteSummaryRows);
@@ -613,6 +649,7 @@ async function writeBatchOutputs(outputPaths, artifacts) {
 }
 
 async function main() {
+  boardPilot.assertBoardWrite();
   const ats = getArgValue("--ats", "ashby").toLowerCase();
   const priority = getArgValue("--priority", "HIGH").toUpperCase();
   const limit = Number.parseInt(getArgValue("--limit", "500"), 10);
@@ -620,14 +657,16 @@ async function main() {
   const delayMs = Number.parseInt(getArgValue("--delay-ms", "250"), 10);
   const requestedConcurrency = parsePositiveInteger(getArgValue("--concurrency", "3"), 3);
   const resume = parseBoolean(getArgValue("--resume", "true"), true);
+  const includePublicFeedCsv = parseBoolean(getArgValue("--include-batch-csv", "false"), false);
   const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 500;
   const safeOffset = Number.isFinite(offset) && offset > 0 ? offset : 0;
   const safeDelayMs = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 250;
   const safeConcurrency = Math.min(requestedConcurrency, 10);
-  const batchName = getArgValue("--batch-name", getDefaultBatchName(ats, priority, safeOffset, safeLimit));
+  const requestedBatchName = getArgValue("--batch-name", getDefaultBatchName(ats, priority, safeOffset, safeLimit));
+  if (!requestedBatchName || [".", ".."].includes(requestedBatchName) || /[\\/]/.test(requestedBatchName)) {
+    throw new Error("Batch name must be a single folder name");
+  }
   const batchesRoot = resolveOutputRoot(getArgValue("--output-root", ""));
-  const batchDir = path.join(batchesRoot, batchName);
-  const outputPaths = getOutputPaths(batchDir);
 
   if (requestedConcurrency > 10) {
     console.log(`Requested concurrency ${requestedConcurrency} is above the maximum of 10. Using 10.`);
@@ -648,54 +687,62 @@ async function main() {
     return;
   }
 
-  await ensureDir(batchDir);
+  return withBatchRun(path.join(batchesRoot, requestedBatchName), async (phase, batchDir) => {
+    const batchName = path.basename(batchDir);
+    const outputPaths = getOutputPaths(batchDir);
+    await phase("read_inputs");
+    const crawlQueue = await readJsonFile(crawlQueuePath);
+    const titleRecords = await readJobTitles(jobTitlesPath);
+    const selectedRows = getCandidateRows(crawlQueue, ats, priority, safeLimit, safeOffset);
+    const existingFetchLogRows = resume ? await readJsonIfExists(outputPaths.fetchLogJson, []) : [];
+    const existingJobRows = resume ? await readJsonIfExists(outputPaths.publicFeedJson, []) : [];
+    const existingEvidence = resume ? await readJsonIfExists(outputPaths.ingestionEvidenceJson, []) : [];
+    const attemptedSlugs = getAttemptedSlugs(existingFetchLogRows);
+    const rowsToFetch = selectedRows.filter((row) => !attemptedSlugs.has(getAtsSlug(row, ats)));
+    const skippedDueToResume = selectedRows.length - rowsToFetch.length;
 
-  const crawlQueue = await readJsonFile(crawlQueuePath);
-  const titleRecords = await readJobTitles(jobTitlesPath);
-  const selectedRows = getCandidateRows(crawlQueue, ats, priority, safeLimit, safeOffset);
-  const existingFetchLogRows = resume ? await readJsonIfExists(outputPaths.fetchLogJson, []) : [];
-  const existingJobRows = resume ? await readJsonIfExists(outputPaths.publicFeedJson, []) : [];
-  const attemptedSlugs = getAttemptedSlugs(existingFetchLogRows);
-  const rowsToFetch = selectedRows.filter((row) => !attemptedSlugs.has(getAtsSlug(row, ats)));
-  const skippedDueToResume = selectedRows.length - rowsToFetch.length;
+    console.log(`Batch name: ${batchName}`);
+    console.log(`ATS: ${ats}`);
+    console.log(`Priority: ${priority}`);
+    console.log(`Offset: ${safeOffset}`);
+    console.log(`Limit: ${safeLimit}`);
+    console.log(`Delay ms: ${safeDelayMs}`);
+    console.log(`Concurrency: ${safeConcurrency}`);
+    console.log(`Output root: ${batchesRoot}`);
+    console.log(`Boards selected: ${selectedRows.length}`);
+    console.log(`Boards skipped due to resume: ${skippedDueToResume}`);
+    console.log(`Boards attempted this run: ${rowsToFetch.length}`);
 
-  console.log(`Batch name: ${batchName}`);
-  console.log(`ATS: ${ats}`);
-  console.log(`Priority: ${priority}`);
-  console.log(`Offset: ${safeOffset}`);
-  console.log(`Limit: ${safeLimit}`);
-  console.log(`Delay ms: ${safeDelayMs}`);
-  console.log(`Concurrency: ${safeConcurrency}`);
-  console.log(`Output root: ${batchesRoot}`);
-  console.log(`Boards selected: ${selectedRows.length}`);
-  console.log(`Boards skipped due to resume: ${skippedDueToResume}`);
-  console.log(`Boards attempted this run: ${rowsToFetch.length}`);
+    await phase("fetch");
+    const runResults = await fetchAtsRows(rowsToFetch, ats, titleRecords, safeDelayMs, safeConcurrency);
+    const mergedFetchLogRows = mergeFetchLogs(existingFetchLogRows, runResults.fetchLogRows);
+    const mergedRawJobRows = mergeJobs(existingJobRows, runResults.jobRows);
+    const generatedAt = new Date().toISOString();
+    await phase("build_artifacts");
+    const artifacts = buildJobExportArtifacts(mergedRawJobRows, mergedFetchLogRows, titleRecords, generatedAt);
+    artifacts.fetchLogRows = mergedFetchLogRows;
+    artifacts.ingestionEvidence = mergeIngestionEvidence(existingEvidence, runResults.ingestionEvidence, mergedRawJobRows);
 
-  const runResults = await fetchAtsRows(rowsToFetch, ats, titleRecords, safeDelayMs, safeConcurrency);
-  const mergedFetchLogRows = mergeFetchLogs(existingFetchLogRows, runResults.fetchLogRows);
-  const mergedRawJobRows = mergeJobs(existingJobRows, runResults.jobRows);
-  const generatedAt = new Date().toISOString();
-  const artifacts = buildJobExportArtifacts(mergedRawJobRows, mergedFetchLogRows, titleRecords, generatedAt);
-  artifacts.fetchLogRows = mergedFetchLogRows;
+    await phase("write_outputs");
+    await writeBatchOutputs(outputPaths, artifacts, { includePublicFeedCsv });
 
-  await writeBatchOutputs(outputPaths, artifacts);
-
-  console.log("\nBatch fetch complete.");
-  console.log(`Batch name: ${batchName}`);
-  console.log(`ATS: ${ats}`);
-  console.log(`Priority: ${priority}`);
-  console.log(`Offset: ${safeOffset}`);
-  console.log(`Limit: ${safeLimit}`);
-  console.log(`Delay ms: ${safeDelayMs}`);
-  console.log(`Concurrency: ${safeConcurrency}`);
-  console.log(`Output root: ${batchesRoot}`);
-  console.log(`Boards selected: ${selectedRows.length}`);
-  console.log(`Boards skipped due to resume: ${skippedDueToResume}`);
-  console.log(`Boards attempted this run: ${rowsToFetch.length}`);
-  console.log(`Jobs fetched this run: ${runResults.jobRows.length}`);
-  console.log(`Total jobs in batch output: ${artifacts.jobRows.length}`);
-  console.log("Output folder:");
-  console.log(batchDir);
+    console.log("\nBatch fetch complete.");
+    console.log(`Batch name: ${batchName}`);
+    console.log(`ATS: ${ats}`);
+    console.log(`Priority: ${priority}`);
+    console.log(`Offset: ${safeOffset}`);
+    console.log(`Limit: ${safeLimit}`);
+    console.log(`Delay ms: ${safeDelayMs}`);
+    console.log(`Concurrency: ${safeConcurrency}`);
+    console.log(`Output root: ${batchesRoot}`);
+    console.log(`Boards selected: ${selectedRows.length}`);
+    console.log(`Boards skipped due to resume: ${skippedDueToResume}`);
+    console.log(`Boards attempted this run: ${rowsToFetch.length}`);
+    console.log(`Jobs fetched this run: ${runResults.jobRows.length}`);
+    console.log(`Total jobs in batch output: ${artifacts.jobRows.length}`);
+    console.log("Output folder:");
+    console.log(batchDir);
+  }, { fresh: !resume && (singleResponseValidators.has(ats) || ats === "workday" || ats === "icims") });
 }
 
 if (require.main === module) {
@@ -706,9 +753,13 @@ if (require.main === module) {
 }
 
 module.exports = {
+  singleResponseValidators,
   fetchAtsRows,
   fetchLogHeaders,
+  getCandidateRows,
   getAtsSlug,
+  getAtsFetchUrl,
+  fetchOneAtsRow,
   getOutputPaths,
   mergeFetchLogs,
   mergeJobs,

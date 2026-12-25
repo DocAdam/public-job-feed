@@ -1,18 +1,19 @@
+const perf = require("../lib/run-performance");
 const fs = require("fs/promises");
 const path = require("path");
 const { spawn } = require("child_process");
 const { rowsToCsv } = require("../lib/csv");
-const { ensureDir, fromRoot, readJsonFile, writeTextFile } = require("../lib/files");
+const { ensureDir, fromRoot, readJsonFile, writeTextFile, writeJsonFile } = require("../lib/files");
 
-const publicDir = fromRoot("data", "jobs", "public");
-const slicesDir = path.join(publicDir, "slices");
-const releasesDir = path.join(publicDir, "releases");
-const latestSummaryMarkdownPath = path.join(publicDir, "public-job-feed-summary.md");
-const operatorNotesPath = path.join(publicDir, "OPERATOR_NOTES.md");
-const publishingPrepPath = path.join(publicDir, "PUBLISHING_PREP.md");
-const dataDictionaryCsvPath = path.join(publicDir, "public-job-feed-data-dictionary.csv");
-const dataDictionaryMarkdownPath = path.join(publicDir, "public-job-feed-data-dictionary.md");
-const reviewerReadmePath = path.join(publicDir, "README_FOR_REVIEWERS.md");
+const { randomUUID } = require("node:crypto");
+const { withRefreshLock } = require("../lib/feed-refresh-lock");
+const { withBatchMaintenance, assertHistoryIdle, safeDirectory } = require("../lib/batch-maintenance");
+const { mergeBatches, verifyCanonicalOutputs } = require("./merge-batches");
+const { indexBatches, writeIndexRows } = require("./index-batches");
+const { readMaintenanceIndex } = require("../lib/maintenance-index-evidence");
+const { loadCuratedSubmissionRows, submissionsPath } = require("../lib/curated-submissions");
+const { batchFiles, hash, listFiles, shaFile, receiptName, requiredOutputs, regularFile } = require("../lib/feed-release-evidence");
+const { promoteStaged } = require("../lib/staged-publication");
 
 const latestFiles = [
   "public-job-feed-latest.csv",
@@ -68,33 +69,24 @@ function getTimestampParts(date) {
   };
 }
 
-function parseBoolean(value, fallback) {
-  if (value === undefined || value === null) {
-    return fallback;
-  }
-
-  return String(value).toLowerCase() !== "false";
-}
-
-function getArgValue(name, fallback) {
-  const index = process.argv.indexOf(name);
-  if (index === -1 || index + 1 >= process.argv.length) {
-    return fallback;
-  }
-
-  return process.argv[index + 1];
-}
-
-function getProfile() {
-  const profile = String(getArgValue("--profile", "full")).trim().toLowerCase();
-  if (!["daily", "full"].includes(profile)) {
-    throw new Error(`Unsupported --profile value: ${profile}. Use daily or full.`);
-  }
-
-  return profile;
+function releaseOptions() {
+  const { values } = require("node:util").parseArgs({ options: {
+    profile: { type: "string", default: "full" }, "archive-release": { type: "string", default: "false" },
+  } });
+  const profile = values.profile.toLowerCase();
+  if (!["daily", "full"].includes(profile)) throw new Error("Use --profile daily or full");
+  if (!["true", "false"].includes(values["archive-release"])) throw new Error("Use --archive-release true or false");
+  return { profile, archive: values["archive-release"] === "true" };
 }
 
 function runCommand(command, args) {
+  if (command === process.execPath && process.env.PJF_STAGE_SCOPE === 'release' && require('../lib/board-cooperative-pilot').active()) {
+    return runRegisteredReleaseChild(args);
+  }
+  const granted = require('../lib/cooperative-command').requestCommand(command, args);
+  if (granted) return granted.then(({ code }) => {
+    if (code !== 0) throw Error(`${command} ${args.join(" ")} exited with code ${code}`);
+  });
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: fromRoot(),
@@ -114,6 +106,48 @@ function runCommand(command, args) {
   });
 }
 
+async function runRegisteredReleaseChild(args) {
+  const pilot=require('../lib/board-cooperative-pilot');
+  const slice=args[1]==='-e';
+  const script=slice?null:args[1];
+  const scope=slice?'slices':script==='src/scripts/report-ats-health.js'?'ats-health':script==='src/scripts/report-crawl-coverage.js'?'crawl-coverage':null;
+  if(!scope)throw new Error('Unsupported release child writer');
+  const input=slice?JSON.parse(args[3]):null;
+  const destination=slice?input[0]:fromRoot('data/jobs/reports');
+  const id=await pilot.planReleaseChild(scope,destination);
+  const source=`const pilot=require('./src/lib/board-cooperative-pilot'), spec=JSON.parse(process.argv[1]);
+    if(spec.script)process.argv[1]=require('path').resolve(spec.script);
+    (async()=>{await pilot.enterReleaseChild();try{
+      if(spec.scope==='slices')await require('./src/scripts/export-public-slices').exportPublicSlices(...spec.input);
+      else await require('./'+spec.script).main();
+      await pilot.finishReleaseChild('COMPLETED',null);
+    }catch(error){await pilot.finishReleaseChild('FAILED',String(error.message));console.error(error);process.exitCode=1;}})()
+      .catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{if(process.connected)process.disconnect();});`;
+  const child=spawn(process.execPath,[args[0],'-e',source,JSON.stringify({scope,script,input})],{
+    cwd:fromRoot(),stdio:['inherit','inherit','inherit','ipc'],shell:false,
+    env:{...process.env,PJF_RELEASE_CHILD_ID:id,PJF_RELEASE_CHILD_SCOPE:scope},
+  });
+  let registered=false,completion=null,failure=null,sequence=Promise.resolve();
+  child.on('message',message=>{sequence=sequence.then(async()=>{
+    if(message?.type==='release-child-register') {
+      if(registered || message.id!==id || message.scope!==scope || message.pid!==child.pid)throw new Error('Unauthorized release child');
+      const grant=await pilot.registerReleaseChild(id,scope,child.pid);
+      registered=true;child.send(grant);
+    } else if(message?.type==='release-child-complete') {
+      if(!registered || completion || message.id!==id || message.scope!==scope || message.pid!==child.pid)throw new Error('Invalid release child result');
+      completion=message;await pilot.completeReleaseChild(message);
+    } else throw new Error('Unexpected release child message');
+  }).catch(error=>{failure ||= error.message;if(child.connected)child.send({type:'board-deny'},()=>{});});});
+  const exit=await new Promise(resolve=>{
+    child.on('error',error=>{failure ||= error.message;});
+    child.on('close',(code,signal)=>resolve({code,signal}));
+  });
+  await sequence;
+  if(failure || !registered || !completion)throw new Error(failure||'Release child exited without completion evidence');
+  await pilot.exitReleaseChild(id,child.pid,exit.code,exit.signal);
+  if(exit.code!==0 || exit.signal)throw new Error(`Release child ${scope} failed: code=${exit.code} signal=${exit.signal}`);
+}
+
 function runNodeScript(scriptPath, args, heapMb = 16384) {
   return runCommand(process.execPath, [`--max-old-space-size=${heapMb}`, scriptPath, ...args]);
 }
@@ -126,37 +160,13 @@ async function runOptionalNodeScript(scriptPath, args, label, heapMb = 12288) {
   }
 }
 
-async function copyFileToRelease(sourcePath, releaseDir, relativeOutputPath, createdFiles) {
-  const outputPath = path.join(releaseDir, relativeOutputPath);
-
-  await ensureDir(path.dirname(outputPath));
-  await fs.copyFile(sourcePath, outputPath);
-  createdFiles.push(outputPath);
-}
-
-async function copyLatestFiles(releaseDir, createdFiles) {
-  for (const filename of latestFiles) {
-    await copyFileToRelease(path.join(publicDir, filename), releaseDir, filename, createdFiles);
+async function copyArchive(publicDir, releaseDir, outputs) {
+  for (const name of Object.keys(outputs)) {
+    if (!latestFiles.includes(name) && !name.startsWith("slices/") && name !== "public-job-feed-summary.md") continue;
+    const dest = path.join(releaseDir, name);
+    await ensureDir(path.dirname(dest));
+    await fs.copyFile(path.join(publicDir, name), dest);
   }
-}
-
-async function copySliceFiles(releaseDir, createdFiles) {
-  async function copyDir(sourceDir, relativeDir) {
-    const entries = await fs.readdir(sourceDir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      const sourcePath = path.join(sourceDir, entry.name);
-      const relativePath = path.join(relativeDir, entry.name);
-
-      if (entry.isDirectory()) {
-        await copyDir(sourcePath, relativePath);
-      } else if (entry.isFile()) {
-        await copyFileToRelease(sourcePath, releaseDir, relativePath, createdFiles);
-      }
-    }
-  }
-
-  await copyDir(slicesDir, "slices");
 }
 
 function getSliceCount(sliceSummaryRows, sliceName) {
@@ -171,6 +181,11 @@ function getDedupeCount(dedupeSummaryRows, sliceName) {
 
 function getDataDictionaryRows(headers) {
   const descriptions = {
+    "Employment Type": "Stated schedule and employment terms. Schedule comes first. Not stated means no supported value. Needs review means a conflict.",
+    EmploymentSchedule: "Full-time, Part-time, Full-time or Part-time, Variable, or Not stated. Full-time does not establish Permanent.",
+    EmploymentTerms: "Ordered terms array: Contract, Temporary, Freelance, Internship, Permanent, Regular, Fixed-term, Apprenticeship, Seasonal. CSV uses compact JSON.",
+    EmploymentTypeStatus: "stated, not_stated, or conflict. Unknown source labels remain evidence.",
+    EmploymentTypeEvidence: "Source field or passage, raw and normalized values, source URL, and original observation date. CSV uses compact JSON. Internal only.",
     SourceBatch: "Batch folder that produced this row.",
     SourceATSCount: "Distinct ATS sources involved in this row's duplicate key group.",
     CrossATSDuplicate: "True when the duplicate group contains more than one ATS.",
@@ -186,7 +201,7 @@ function getDataDictionaryRows(headers) {
     DuplicateReason: "Reason a row was flagged as a possible duplicate.",
     JobKey: "Primary job key, preferring ATS and raw job id.",
     CompanyTitleLocationKey: "Fallback duplicate key based on company, title, and location.",
-    CanonicalURLKey: "Job URL normalized without query string or fragment.",
+    CanonicalURLKey: "Job URL normalized with identity-bearing query values and without tracking parameters or fragments.",
     DuplicateGroupKey: "Duplicate grouping key used by dedupe diagnostics.",
     TitleReviewBucket: "Excel-review title bucket, not final scoring.",
     TitleReviewPriority: "Numeric title review priority; lower is stronger.",
@@ -211,7 +226,9 @@ function getDataDictionaryRows(headers) {
     MatchedWatchlistTitle: "Watchlist title that matched.",
     TitleMatchScore: "Strict title match score.",
     TitleConfidence: "Strict title match confidence.",
-    Location: "Normalized job location.",
+    Location: "Employer location text used for display.",
+    LocationCountrySignal: "Country and macro-region labels used as location evidence.",
+    LocationMetadata: "Versioned geographic evidence with location clauses, scope, and codes. CSV stores the object as JSON text.",
     RemoteStatus: "Heuristic remote status: Remote, Hybrid, Onsite, or Unknown.",
     RemoteSignal: "Remote/location text signal found by heuristics.",
     RemoteConfidence: "Confidence for remote status heuristic.",
@@ -229,6 +246,7 @@ function getDataDictionaryRows(headers) {
     "Posted Date": "Display-friendly posting date supplied by the ATS if available, formatted YYYY-MM-DD in simple public exports.",
     "Age (Days)": "Integer number of days between Posted Date and the report generation date in simple public exports.",
     URL: "Primary job URL.",
+    ApplyURL: "Direct application URL when a curated employer posting exposes one; otherwise use URL.",
     Description: "Raw or lightly normalized job description.",
     CatalogSlug: "Catalog slug used for board fetching.",
     BoardURL: "Likely public board URL.",
@@ -407,11 +425,80 @@ async function readCsvHeaders(filePath) {
   }
 }
 
-async function removeReviewerReadme() {
-  await fs.rm(reviewerReadmePath, { force: true });
+async function updateDataDictionaryFreshnessNotes(publicDir) {
+  const dataDictionaryCsvPath = path.join(publicDir, "public-job-feed-data-dictionary.csv");
+  const dataDictionaryMarkdownPath = path.join(publicDir, "public-job-feed-data-dictionary.md");
+  const rows = [
+    { Field: "Employment Type", Category: "Employment", Description: "Stated schedule, then employment terms. Not stated means no supported value. Needs review means conflicting evidence.", SharingNote: "Public column P. Use text contains Contract or Internship for combined labels. See EMPLOYMENT_TYPE_IMPORT.md for the actual table range." },
+    { Field: "EmploymentSchedule", Category: "Employment", Description: "Full-time, Part-time, Full-time or Part-time, Variable, or Not stated.", SharingNote: "Detailed export. Full-time does not establish Permanent." },
+    { Field: "EmploymentTerms", Category: "Employment", Description: "Ordered employment terms. JSON array; compact JSON string in CSV.", SharingNote: "Detailed export." },
+    { Field: "EmploymentTypeStatus", Category: "Employment", Description: "stated, not_stated, or conflict.", SharingNote: "Detailed export." },
+    { Field: "EmploymentTypeEvidence", Category: "Employment", Description: "Source values, fields or passages, URLs, and original observation dates. Compact JSON in CSV.", SharingNote: "Internal evidence. Excluded from the simple public CSV." },
+    {
+      Field: "Posted Date",
+      Category: "Freshness",
+      Description: "Date supplied by the ATS if available. In simple public exports this is formatted YYYY-MM-DD.",
+      SharingNote: "Public-friendly display field for Google Sheets.",
+    },
+    {
+      Field: "Age (Days)",
+      Category: "Freshness",
+      Description: "Integer number of days between Posted Date and the report generation date.",
+      SharingNote: "Blank when Posted Date is unavailable.",
+    },
+    {
+      Field: "Last Checked",
+      Category: "Freshness",
+      Description: "When the system last saw the job in the ATS. In simple public exports this is formatted YYYY-MM-DD HH:MM UTC.",
+      SharingNote: "A recently checked job is more likely to still be open, but users should always click through to verify.",
+    },
+    {
+      Field: "Report Run Date",
+      Category: "Freshness",
+      Description: "Package/report generation time. Stored in 00_start_here.csv rather than repeated on every simple job row.",
+      SharingNote: "Use this to understand when the Google Sheets package was generated.",
+    },
+    {
+      Field: "Additional Apply Links",
+      Category: "Display consolidation",
+      Description: "Other application URLs for an exact company/title role grouped across multiple locations in the simple public export.",
+      SharingNote: "The primary Apply Link remains a plain URL. This field is populated only for grouped multi-location listings.",
+    },
+  ];
+
+  {
+    const current = await fs.readFile(dataDictionaryCsvPath, "utf8");
+    const missingRows = rows.filter((row) => !current.includes(`\n${row.Field},`) && !current.startsWith(`${row.Field},`));
+    if (missingRows.length > 0) {
+      const csv = rowsToCsv(["Field", "Category", "Description", "SharingNote"], missingRows)
+        .split("\n")
+        .slice(1)
+        .join("\n");
+      await fs.appendFile(dataDictionaryCsvPath, `${current.endsWith("\n") ? "" : "\n"}${csv}`, "utf8");
+    }
+  }
+
+  {
+    const current = await fs.readFile(dataDictionaryMarkdownPath, "utf8");
+    const marker = "## Simple Export Freshness Fields";
+    const section = [
+      marker,
+      "",
+      "- `Posted Date`: Date supplied by the ATS if available, formatted `YYYY-MM-DD` in simple public exports.",
+      "- `Age (Days)`: Integer number of days between Posted Date and the report generation date. Blank when Posted Date is unavailable.",
+      "- `Last Checked`: When the system last saw the job in the ATS, formatted `YYYY-MM-DD HH:MM UTC` in simple public exports.",
+      "- `Report Run Date`: Package/report generation time. Stored in `00_start_here.csv` rather than repeated on every simple job row.",
+      "",
+    ].join("\n");
+
+    if (!current.includes(marker)) {
+      await writeTextFile(dataDictionaryMarkdownPath, `${current.trim()}\n\n${section}`);
+    }
+  }
 }
 
-async function writeInternalDocs(releaseTimestamp) {
+async function writeInternalDocs(publicDir, releaseTimestamp) {
+  const slicesDir = path.join(publicDir, "slices");
   const latestSummary = await readJsonFile(path.join(publicDir, "public-job-feed-latest-summary.json"));
   const sliceSummaryRows = await readJsonFile(path.join(slicesDir, "public-job-feed-slice-summary.json"));
   const dedupeSummaryRows = await readJsonFile(
@@ -423,19 +510,19 @@ async function writeInternalDocs(releaseTimestamp) {
     "DedupeSelected",
     "DedupeSelectionReason",
     "DedupeGroupSize",
+    "Employment Type",
   ]);
 
-  await removeReviewerReadme();
   await writeTextFile(
-    dataDictionaryCsvPath,
+    path.join(publicDir, "public-job-feed-data-dictionary.csv"),
     rowsToCsv(["Field", "Category", "Description", "SharingNote"], dataDictionaryRows)
   );
-  await writeTextFile(dataDictionaryMarkdownPath, buildDataDictionaryMarkdown(dataDictionaryRows));
+  await writeTextFile(path.join(publicDir, "public-job-feed-data-dictionary.md"), buildDataDictionaryMarkdown(dataDictionaryRows));
   await writeTextFile(
-    operatorNotesPath,
+    path.join(publicDir, "OPERATOR_NOTES.md"),
     buildOperatorNotes(releaseTimestamp, latestSummary, sliceSummaryRows, dedupeSummaryRows)
   );
-  await writeTextFile(publishingPrepPath, buildPublishingPrep(releaseTimestamp));
+  await writeTextFile(path.join(publicDir, "PUBLISHING_PREP.md"), buildPublishingPrep(releaseTimestamp));
 }
 
 function buildMarkdown(releaseTimestamp, latestSummary, sliceSummaryRows, dedupeSummaryRows) {
@@ -489,7 +576,9 @@ function buildMarkdown(releaseTimestamp, latestSummary, sliceSummaryRows, dedupe
   return lines.join("\n");
 }
 
-async function writeSummaryMarkdown(releaseDir, releaseTimestamp, createdFiles) {
+async function writeSummaryMarkdown(publicDir, releaseTimestamp) {
+  const slicesDir = path.join(publicDir, "slices");
+  const latestSummaryMarkdownPath = path.join(publicDir, "public-job-feed-summary.md");
   const latestSummary = await readJsonFile(path.join(publicDir, "public-job-feed-latest-summary.json"));
   const sliceSummaryRows = await readJsonFile(path.join(slicesDir, "public-job-feed-slice-summary.json"));
   const dedupeSummaryRows = await readJsonFile(
@@ -497,84 +586,187 @@ async function writeSummaryMarkdown(releaseDir, releaseTimestamp, createdFiles) 
   );
   const markdown = buildMarkdown(releaseTimestamp, latestSummary, sliceSummaryRows, dedupeSummaryRows);
 
-  if (releaseDir) {
-    const releaseMarkdownPath = path.join(releaseDir, "public-job-feed-summary.md");
-    await writeTextFile(releaseMarkdownPath, markdown);
-    createdFiles.push(releaseMarkdownPath);
+  await writeTextFile(latestSummaryMarkdownPath, markdown);
+}
+
+async function optionalStat(file) {
+  return fs.lstat(file).catch(error => { if (error.code !== "ENOENT") throw error; return null; });
+}
+
+async function buildRelease(jobs, batchesRoot, stage, runId, { profile, archive }) {
+  const timestamp = getTimestampParts(new Date());
+  const publicDir = path.join(stage, "public");
+  const archiveName = path.join("public/releases", timestamp.folder);
+  const releaseDir = archive ? path.join(stage, archiveName) : null;
+  const index = path.join(jobs, "index");
+  const stagedIndex = path.join(stage, "index");
+  const ledger = "history/fetch-events";
+  await assertHistoryIdle(index);
+  let unexpectedLedgerEntry = false;
+  // Seed the private ledger with saved events. Only install months the ledger changed.
+  if (await optionalStat(path.join(index, ledger))) {
+    await safeDirectory(path.join(index, ledger));
+    await ensureDir(path.join(stagedIndex, ledger));
+    for (const name of await fs.readdir(path.join(index, ledger))) {
+      const file = path.join(index, ledger, name);
+      await regularFile(file);
+      if (name.endsWith(".jsonl.gz")) await fs.copyFile(file, path.join(stagedIndex, ledger, name), fs.constants.COPYFILE_FICLONE);
+      else unexpectedLedgerEntry = true;
+    }
+  }
+  const indexName = "batch-index.json";
+  const cache = "state/curated-submissions-cache.json";
+  const savedCurated = "reports/curated-submissions-included.json";
+  const indexedAt = new Date().toISOString();
+  const decision = (Mode, Reason) => perf.begin("release.indexDecision", { Mode, Reason })?.("complete");
+  async function mergeIndex(rows, onInputsVerified) {
+    const comparison = {};
+    await perf.measure("release.validateIndex", async () => {
+      const invalid = rows.find(row => row.IndexStatus !== "OK" &&
+        row.IndexIssue !== "missing summary | missing fetch log | missing feed");
+      if (invalid) throw new Error("Incomplete batch " + invalid.BatchName + ": " + invalid.IndexIssue);
+      if (await optionalStat(path.join(index, indexName))) {
+        const prior = await readJsonFile(path.join(index, indexName));
+        if (perf.currentDirectory()) perf.optional(() => {
+          const current = new Map(rows.map(row => [row.BatchName, row]));
+          let same = 0, changed = 0, unknown = 0, missing = 0;
+          for (const row of prior) {
+            const other = current.get(row.BatchName);
+            if (!other) { missing++; continue; }
+            if (batchFiles.some(file => !row.SourceSHA256?.[file] || !other.SourceSHA256?.[file])) unknown++;
+            else if (batchFiles.every(file => row.SourceSHA256[file] === other.SourceSHA256[file])) same++;
+            else changed++;
+          }
+          Object.assign(comparison, { SameSourceTriples: same, ChangedSourceTriples: changed, Unknown: unknown, Missing: missing, Added: rows.length - (prior.length - missing) });
+        });
+        const ok = new Set(rows.filter(row => row.IndexStatus === "OK").map(row => row.BatchName));
+        for (const row of prior) if (row.IndexStatus === "OK" && !ok.has(row.BatchName)) {
+          throw new Error("Previously indexed source is missing or invalid: " + row.BatchName);
+        }
+      }
+    }, comparison);
+    return perf.measure("release.merge", () => mergeBatches({ ats: "all", onInputsVerified, runId, generatedAt: timestamp.iso, batchesRoot,
+      batchIndexPath: path.join(stagedIndex, indexName), titlesPath: fromRoot("data/config/job-titles.md"),
+      outputDir: path.join(stage, "merged/public-feed-release"), publicRoot: publicDir,
+      includeReview: true, skipCsv: false, skipJson: false,
+      curated: async (titles, generatedAt) => {
+        const evidence = { Mode: "operational", ConfigSHA256: null, PriorCacheSHA256: null, SavedRows: path.join(jobs, savedCurated) };
+        if (await optionalStat(submissionsPath)) {
+          evidence.ConfigSHA256 = await shaFile(submissionsPath);
+          if (await optionalStat(path.join(jobs, cache))) {
+            await regularFile(path.join(jobs, cache));
+            await ensureDir(path.join(stage, "state"));
+            await fs.copyFile(path.join(jobs, cache), path.join(stage, cache));
+            evidence.PriorCacheSHA256 = await shaFile(path.join(stage, cache));
+          }
+        }
+        const { rows } = await loadCuratedSubmissionRows(titles, generatedAt, { cachePath: path.join(stage, cache),
+          reportPath: path.join(stage, "reports/curated-submissions-health.json") });
+        if (evidence.ConfigSHA256 && await shaFile(submissionsPath) !== evidence.ConfigSHA256) {
+          throw new Error("Curated submission configuration changed during this release");
+        }
+        await writeJsonFile(path.join(stage, savedCurated), rows);
+        return { rows, evidence: { ...evidence, RowsSHA256: hash(JSON.stringify(rows)), SHA256: await shaFile(path.join(stage, savedCurated)) } };
+      } }), {}, result => ({ RecordsEmitted: result.RowCount }));
   }
 
-  await writeTextFile(latestSummaryMarkdownPath, markdown);
-  createdFiles.push(latestSummaryMarkdownPath);
-
-  return {
-    latestSummary,
-    sliceSummaryRows,
-    dedupeSummaryRows,
-  };
+  let result;
+  let changedMonths = [];
+  let reason = "Standalone release";
+  if (process.env.FEED_REFRESH_TOKEN) {
+    const metrics = { ProofFilesRead: 0, ProofBytesRead: 0 };
+    let verified = false;
+    try {
+      const rows = await perf.measure("index.reuseCheck", async () => {
+        if (unexpectedLedgerEntry) throw Error("Unexpected ledger entry");
+        const candidate = await readMaintenanceIndex(jobs, stagedIndex, runId, metrics);
+        // Only these generation times change in an equivalent fresh index.
+        for (const row of candidate.rows) row.IndexedAt = indexedAt;
+        await writeIndexRows(stagedIndex, candidate.rows);
+        candidate.state.GeneratedAt = indexedAt;
+        await writeJsonFile(path.join(stagedIndex, "board-latest-fetch.json"), candidate.state);
+        return candidate.rows;
+      }, metrics);
+      result = await mergeIndex(rows, () => {
+        verified = true;
+        decision("reuse", "Same-run outputs, inventory, ledger and source digests verified");
+        perf.skipped("index.release", "Verified maintenance index");
+      });
+    } catch (error) {
+      // Merge checks every participating source before curated collection or output writes.
+      // Once those checks pass, a subsequent failure is an ordinary release failure.
+      if (verified) throw error;
+      reason = error.message;
+    }
+  }
+  if (!result) {
+    decision("rebuild", reason);
+    const rebuilt = await indexBatches(stagedIndex, indexedAt);
+    changedMonths = rebuilt.changedMonths;
+    result = await mergeIndex(rebuilt.rows);
+  }
+  const { canonicalDigests, ...merged } = result;
+  merged.Inputs.Index = path.join(index, indexName);
+  // Use a separate heap for slice export, as in the previous release pipeline.
+  await perf.measure("shortlist", () => runCommand(process.execPath, ["--max-old-space-size=16384", "-e",
+    'require("./src/scripts/export-public-slices").exportPublicSlices(...JSON.parse(process.argv[1])).catch(error => { console.error(error); process.exitCode = 1; })',
+    JSON.stringify([publicDir, { profile, writeFullSlices: profile === "full" }, timestamp.iso, merged.RowCount])]), { RecordsExpected: merged.RowCount, Profile: profile });
+  await writeInternalDocs(publicDir, timestamp.iso);
+  await updateDataDictionaryFreshnessNotes(publicDir);
+  await writeSummaryMarkdown(publicDir, timestamp.iso);
+  const outputs = {};
+  for (const name of await listFiles(publicDir)) {
+    const file = path.join(publicDir, name);
+    if ((await fs.lstat(file)).isFile()) outputs[name] = await shaFile(file);
+  }
+  verifyCanonicalOutputs(canonicalDigests, outputs);
+  for (const name of requiredOutputs(profile)) if (!outputs[name]) throw new Error("Missing release output: " + name);
+  if (releaseDir) await copyArchive(publicDir, releaseDir, outputs);
+  const receipt = path.join("reports", receiptName);
+  await writeJsonFile(path.join(stage, receipt), { ...merged, State: "VALIDATED", GeneratedAt: timestamp.iso,
+    Destination: path.join(jobs, "public"), Outputs: outputs, Profile: profile, ArchiveEnabled: archive,
+    ReleaseFolder: archive ? path.join(jobs, archiveName) : null });
+  const names = [];
+  for (const name of await listFiles(stage)) {
+    if (name === receipt || name.startsWith(archiveName + path.sep)) continue;
+    if (name.startsWith("index/" + ledger + "/") && !changedMonths.includes(path.basename(name, ".jsonl.gz"))) continue;
+    names.push(name);
+  }
+  if (archive) names.push(archiveName);
+  await assertHistoryIdle(index);
+  await promoteStaged(jobs, stage, [...names, receipt], { files: true, exclusive: [archiveName] });
+  console.log("Public release complete.", runId, "Rows:", merged.RowCount);
 }
 
 async function main() {
-  const timestamp = getTimestampParts(new Date());
-  const profile = getProfile();
-  const archiveRelease = parseBoolean(getArgValue("--archive-release", "false"), false);
-  const releaseDir = path.join(releasesDir, timestamp.folder);
-  const createdFiles = [];
-
-  await runCommand("npm", ["run", "jobs:check-local-files"]);
-  await runCommand("npm", ["run", "jobs:index-batches"]);
-  await runNodeScript("src/scripts/merge-batches.js", [
-    "--ats",
-    "all",
-    "--output-name",
-    "public-feed-release",
-  ]);
-  await runNodeScript("src/scripts/export-public-slices.js", ["--profile", profile]);
-  await writeInternalDocs(timestamp.iso);
-
-  if (archiveRelease) {
-    await ensureDir(releaseDir);
-    await copyLatestFiles(releaseDir, createdFiles);
-    await copySliceFiles(releaseDir, createdFiles);
-  }
-
-  const { latestSummary, sliceSummaryRows, dedupeSummaryRows } = await writeSummaryMarkdown(
-    archiveRelease ? releaseDir : "",
-    timestamp.iso,
-    createdFiles
-  );
-
-  await runOptionalNodeScript("src/scripts/report-ats-health.js", [], "ATS health report");
-  await runOptionalNodeScript("src/scripts/report-crawl-coverage.js", [], "crawl coverage report");
-
-  console.log("\nPublic release complete.");
-  console.log(`Profile: ${profile}`);
-  if (archiveRelease) {
-    console.log("Release folder:");
-    console.log(releaseDir);
-  } else {
-    console.log("Release archive skipped. Latest files were updated in:");
-    console.log(publicDir);
-    console.log("Use --archive-release true only when you intentionally need a full timestamped public snapshot.");
-  }
-  console.log(`Total rows: ${latestSummary.TotalRows}`);
-  console.log(`Writer focus: ${getSliceCount(sliceSummaryRows, "writer-focus")}`);
-  console.log(`Strong matches / top: ${getSliceCount(sliceSummaryRows, "strong-matches")}`);
-  console.log(`Remote US likely: ${getSliceCount(sliceSummaryRows, "remote-us-likely")}`);
-  console.log(`Remote writer focus: ${getSliceCount(sliceSummaryRows, "remote-writer-focus")}`);
-  console.log(`Salary detected: ${getSliceCount(sliceSummaryRows, "salary-detected")}`);
-  console.log(`Review needed: ${getSliceCount(sliceSummaryRows, "review-needed")}`);
-  console.log(`Demoted high-score: ${getSliceCount(sliceSummaryRows, "demoted-high-score")}`);
-  console.log(`Deduped firehose: ${getDedupeCount(dedupeSummaryRows, "deduped-firehose")}`);
-  console.log(`Deduped writer focus: ${getDedupeCount(dedupeSummaryRows, "deduped-writer-focus")}`);
-  console.log(`Deduped strong/top: ${getDedupeCount(dedupeSummaryRows, "deduped-top")}`);
-  console.log(`Deduped remote writer focus: ${getDedupeCount(dedupeSummaryRows, "deduped-remote-writer-focus")}`);
-  console.log(`Files created: ${createdFiles.length}`);
-  for (const filePath of createdFiles) {
-    console.log(`- ${filePath}`);
-  }
+  const options = releaseOptions();
+  const jobs = fromRoot("data/jobs");
+  const batchesRoot = path.join(jobs, "batches");
+  const token = process.env.FEED_REFRESH_TOKEN;
+  const runId = token ? process.env.FEED_RUN_ID : randomUUID();
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId || "")) throw new Error("Invalid release run ID");
+  await withRefreshLock(fromRoot(), async () => {
+    await runCommand("npm", ["run", "jobs:check-local-files"]);
+    await withBatchMaintenance(batchesRoot, "release", async () => {
+      let stage;
+      if (process.env.PJF_LEAF_COMMANDS === "1") {
+        stage = path.join(jobs, ".release-" + runId);
+        await fs.mkdir(stage, { mode: 0o700 });
+      } else stage = await fs.mkdtemp(path.join(jobs, ".release-"));
+      if (require('../lib/board-cooperative-pilot').active()) require('../lib/board-cooperative-pilot').bindReleaseStage(stage);
+      try { await buildRelease(jobs, batchesRoot, stage, runId, options); }
+      catch (error) { throw new Error("Release failed. Review " + stage + ". " + error.message, { cause: error }); }
+    });
+    await runOptionalNodeScript("src/scripts/report-ats-health.js", [], "ATS health report");
+    await runOptionalNodeScript("src/scripts/report-crawl-coverage.js", [], "crawl coverage report");
+  }, token);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) (async () => {
+  const pilot = require('../lib/board-cooperative-pilot');
+  const active = pilot.active();
+  if (active) await pilot.enterStage('release');
+  await perf.measure("release", main);
+  if (active) await pilot.finishStage('release');
+})().catch(error => { console.error(error); process.exitCode = 1; })
+  .finally(() => { if (process.env.PJF_STAGE_SCOPE === 'release' && process.connected) process.disconnect(); });

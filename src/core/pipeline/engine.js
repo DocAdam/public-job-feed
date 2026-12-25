@@ -1,3 +1,4 @@
+const { ensureEmploymentType } = require("../../lib/employment-type");
 /**
  * Core job feed pipeline engine
  *
@@ -35,7 +36,7 @@ function enrichJobRecord(rawJob, context, options = {}) {
   // Set raw fields
   enriched.RawJobId = rawJob.RawJobId || "";
   enriched.RawJobURL = rawJob.RawJobURL || rawJob.URL || "";
-  enriched.RawLocation = rawJob.Location || rawJob.RawLocation || "";
+  enriched.RawLocation = rawJob.RawLocation ?? rawJob.Location ?? "";
   enriched.RawDepartment = rawJob.Department || "";
 
   // Set normalized fields with defaults
@@ -47,12 +48,14 @@ function enrichJobRecord(rawJob, context, options = {}) {
   enriched.Salary = rawJob.Salary || rawJob.Compensation || "";
   enriched.Department = rawJob.Department || "";
 
+  Object.assign(enriched, ensureEmploymentType({ ...rawJob, ATS: enriched.ATS, FetchedAt: rawJob.FetchedAt || context.fetchedAt || "" }));
+
   // Run salary detection
   const salaryResult = detectSalary(rawJob);
   Object.assign(enriched, salaryResult);
 
   // Run work arrangement detection
-  const workArrangement = detectWorkArrangement(rawJob);
+  const workArrangement = detectWorkArrangement(rawJob, {}, { ats: rawJob.ATS || context.ats });
   Object.assign(enriched, workArrangement);
 
   // Run title matching if watchlist provided

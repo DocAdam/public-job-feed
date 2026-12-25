@@ -3,7 +3,7 @@ const path = require("path");
 const { rowsToCsv } = require("../lib/csv");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
 
-const defaultCatchupRoot = "/Users/adampugh/Desktop/public-job-feed-catchup";
+const defaultCatchupRoot = "/REPLACE_WITH_HOME/Desktop/public-job-feed-catchup";
 const defaultBatchesRoot = path.join(defaultCatchupRoot, "batches");
 const defaultOutputDir = path.join(defaultCatchupRoot, "reports");
 

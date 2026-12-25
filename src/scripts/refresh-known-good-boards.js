@@ -8,6 +8,7 @@ const { getLeverSlugFromUrl } = require("../lib/ats/lever");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
 const { buildJobExportArtifacts } = require("../lib/job-export");
 const { readJobTitles } = require("../lib/job-titles");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 const {
   fetchAtsRows,
   getOutputPaths,
@@ -188,6 +189,14 @@ function addCoverageCandidates(candidates, rows, allowedAts) {
   }
 }
 
+function filterKnownGoodCandidates(candidates) {
+  const selection = filterExcludedBoards(Array.from(candidates.values()));
+  return {
+    candidates: new Map(selection.included.map((candidate) => [boardKey(candidate.ATS, candidate.CatalogSlug), candidate])),
+    excluded: selection.excluded,
+  };
+}
+
 function candidateToFetchRow(candidate) {
   const row = {
     PreferredCompanyName: candidate.Company,
@@ -314,6 +323,7 @@ async function writeRefreshBatch(ats, candidates, options, titleRecords, generat
   const runResults = await fetchAtsRows(rowsToFetch, ats, titleRecords, options.delayMs, options.concurrency);
   const artifacts = buildJobExportArtifacts(runResults.jobRows, runResults.fetchLogRows, titleRecords, generatedAt);
   artifacts.fetchLogRows = runResults.fetchLogRows;
+  artifacts.ingestionEvidence = runResults.ingestionEvidence;
   artifacts.summary.ATS = ats;
   artifacts.summary.Priority = "REFRESH";
   artifacts.summary.Offset = 0;
@@ -321,7 +331,7 @@ async function writeRefreshBatch(ats, candidates, options, titleRecords, generat
   artifacts.summary.BoardsSelected = candidates.length;
   artifacts.summary.RefreshKnownGood = true;
 
-  await writeBatchOutputs(outputPaths, artifacts);
+  await writeBatchOutputs(outputPaths, artifacts, { includePublicFeedCsv: options.includePublicFeedCsv });
 
   return {
     ATS: ats,
@@ -334,9 +344,11 @@ async function writeRefreshBatch(ats, candidates, options, titleRecords, generat
 }
 
 async function main() {
+  require("../lib/board-cooperative-pilot").assertBoardWrite();
   const dryRun = parseBoolean(getArgValue("--dry-run", "true"), true);
   const delayMs = parsePositiveInteger(getArgValue("--delay-ms", "250"), 250);
   const concurrency = Math.min(parsePositiveInteger(getArgValue("--concurrency", "3"), 3), 10);
+  const includePublicFeedCsv = parseBoolean(getArgValue("--include-batch-csv", "false"), false);
   const outputRoot = path.resolve(fromRoot(), getArgValue("--output-root", batchesRoot));
   const runId = getArgValue("--run-id", timestampForName());
   const allowedAts = getAllowedAts();
@@ -349,12 +361,14 @@ async function main() {
 
   addTopMatchCandidates(candidates, topRows, allowedAts);
   addCoverageCandidates(candidates, coverageRows, allowedAts);
+  const candidateSelection = filterKnownGoodCandidates(candidates);
+  const eligibleCandidates = candidateSelection.candidates;
 
   const selected = [];
   const skipped = [];
   for (const ats of supportedRefreshAts.filter((item) => allowedAts.has(item))) {
     const limit = getLimitForAts(ats);
-    const atsCandidates = Array.from(candidates.values())
+    const atsCandidates = Array.from(eligibleCandidates.values())
       .filter((candidate) => candidate.ATS === ats)
       .sort(sortCandidates);
 
@@ -368,6 +382,7 @@ async function main() {
   console.log(`Dry run: ${dryRun}`);
   console.log(`Selected boards: ${selected.length}`);
   console.log(`Skipped by cap: ${skipped.length}`);
+  console.log(`Configured board exclusions: ${candidateSelection.excluded.length}`);
   console.log("Plan report:");
   console.log(path.join(reportsDir, "known-good-refresh-plan.md"));
 
@@ -383,7 +398,7 @@ async function main() {
   for (const ats of supportedRefreshAts.filter((item) => allowedAts.has(item))) {
     const atsCandidates = selected
       .filter((row) => row.ATS === ats)
-      .map((row) => candidates.get(boardKey(row.ATS, row.CatalogSlug)))
+      .map((row) => eligibleCandidates.get(boardKey(row.ATS, row.CatalogSlug)))
       .filter(Boolean);
 
     if (atsCandidates.length === 0) {
@@ -391,7 +406,15 @@ async function main() {
     }
 
     console.log(`\nRefreshing ${ats}: ${atsCandidates.length} boards`);
-    batchResults.push(await writeRefreshBatch(ats, atsCandidates, { outputRoot, runId, delayMs, concurrency }, titleRecords, generatedAt));
+    batchResults.push(
+      await writeRefreshBatch(
+        ats,
+        atsCandidates,
+        { outputRoot, runId, delayMs, concurrency, includePublicFeedCsv },
+        titleRecords,
+        generatedAt
+      )
+    );
   }
 
   await writeJsonFile(path.join(reportsDir, "known-good-refresh-results.json"), batchResults);
@@ -401,7 +424,16 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  addCoverageCandidates,
+  addTopMatchCandidates,
+  filterKnownGoodCandidates,
+  main,
+};

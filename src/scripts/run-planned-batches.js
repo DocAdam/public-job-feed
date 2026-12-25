@@ -261,6 +261,7 @@ function getFinalNextStep(options, commandsFailed) {
 }
 
 async function main() {
+  require("../lib/board-cooperative-pilot").assertBoardWrite();
   const options = {
     dryRun: parseBoolean(getArgValue("--dry-run", "true"), true),
     continueOnError: parseBoolean(getArgValue("--continue-on-error", "false"), false),

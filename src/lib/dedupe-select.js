@@ -1,3 +1,5 @@
+const { ensureEmploymentType, employmentVariant, mergeEmploymentEvidence } = require("./employment-type");
+const { getCanonicalURLKey, getStablePostingIdentity, isWorkdayPosting } = require("./job-dedupe");
 const atsPriority = {
   ashby: 1,
   greenhouse: 2,
@@ -99,45 +101,90 @@ function compareRows(a, b) {
   return compareText(a.Title, b.Title);
 }
 
-function getDedupeKeys(row, index) {
-  const duplicateGroupKey = cleanText(row.DuplicateGroupKey);
-  const canonicalUrlKey = cleanText(row.CanonicalURLKey);
-  const strongKeys = [
-    duplicateGroupKey ? `duplicate:${duplicateGroupKey}` : "",
-    canonicalUrlKey ? `canonical:${canonicalUrlKey}` : "",
-  ].filter(Boolean);
+function getDedupeKeys(row, index, identity = getStablePostingIdentity(row)) {
+  const posting = identity ? `canonical-posting:${JSON.stringify([identity.source, identity.postingId])}` : "";
+  if (isWorkdayPosting(row)) {
+    if (!posting) return [`observation:${index}`];
+    // A verified listing can match another source by URL. Display groups cannot prove this link.
+    return [posting, `canonical:${getCanonicalURLKey(row.URL || row.ListingURL || row.RawJobURL)}`];
+  }
+  const fields = ensureEmploymentType(row);
+  const suffix = fields.EmploymentTypeStatus === "not_stated" ? "" : `|employment:${employmentVariant(row)}`;
+  let duplicate = cleanText(row.DuplicateGroupKey);
+  let canonical = cleanText(row.CanonicalURLKey);
+  const url = cleanText(row.URL || row.RawJobURL);
+  if (url.includes("gh_jid=")) {
+    const resolved = getCanonicalURLKey(url);
+    // Saved rows can have a path-only key for a URL that identifies a job by query.
+    if (canonical && resolved.startsWith(`${canonical}?gh_jid=`)) {
+      if (duplicate === canonical || duplicate.startsWith(`${canonical} | `)) duplicate = resolved + duplicate.slice(canonical.length);
+      canonical = resolved;
+    }
+  }
+  const keys = [duplicate ? `duplicate:${duplicate}${suffix}` : "", canonical ? `canonical:${canonical}` : "", posting].filter(Boolean);
+  if (keys.length) return keys;
+  const fallback = cleanText(row.CompanyTitleLocationKey) || cleanText(row.JobKey) || cleanText(row.URL) || `row-${index}`;
+  return [`fallback:${fallback}${suffix}`];
+}
 
-  if (strongKeys.length > 0) return strongKeys;
+function createDedupeLinker(find, link, variants, identities) {
+  const components = new Map();
+  const evidence = (root) => components.get(root) || (identities.has(root) ? [identities.get(root)] : []);
+  // Different Workday boards can use the same requisition number.
+  const domain = identity => identity.source.startsWith("workday:") ? "workday" : identity.source;
+  const disagrees = (a, b) => a.source !== b.source || a.postingId !== b.postingId;
+  const conflict = (left, right) => left.some(a => right.some(b => domain(a) === domain(b) && disagrees(a, b)));
 
-  const fallback =
-    cleanText(row.CompanyTitleLocationKey) ||
-    cleanText(row.JobKey) ||
-    cleanText(row.URL) ||
-    `row-${index}`;
-  return [`fallback:${fallback}`];
+  return (key, members) => {
+    if (members.length < 2) return;
+    const seen = new Map();
+    for (const member of members) {
+      const identity = identities.get(member);
+      if (!identity) continue;
+      const scope = domain(identity);
+      if (seen.has(scope) && disagrees(seen.get(scope), identity)) return;
+      seen.set(scope, identity);
+    }
+    const strong = key.startsWith("canonical");
+    for (let index = 1; index < members.length; index++) {
+      const left = find(members[0]);
+      const right = find(members[index]);
+      if (left === right || (!strong && variants.get(left) !== variants.get(right))) continue;
+      const leftEvidence = evidence(left);
+      const rightEvidence = evidence(right);
+      if (conflict(leftEvidence, rightEvidence)) continue;
+      link(left, right);
+      if (variants.get(left) !== variants.get(right)) variants.set(left, `mixed:${left}`);
+      const sources = new Set(leftEvidence.map(item => item.source));
+      components.set(left, [...leftEvidence, ...rightEvidence.filter(item => !sources.has(item.source))]);
+      components.delete(right);
+    }
+  };
 }
 
 function groupRows(rows) {
   const parents = rows.map((_, index) => index);
-  const keyOwners = new Map();
+  const membersByKey = new Map();
+  const variants = new Map(rows.map((row, index) => [index, employmentVariant(row)]));
+  const identities = new Map();
 
   function find(index) {
     if (parents[index] !== index) parents[index] = find(parents[index]);
     return parents[index];
   }
 
-  function union(left, right) {
-    const leftRoot = find(left);
-    const rightRoot = find(right);
-    if (leftRoot !== rightRoot) parents[rightRoot] = leftRoot;
-  }
-
   rows.forEach((row, index) => {
-    for (const key of getDedupeKeys(row, index)) {
-      if (keyOwners.has(key)) union(index, keyOwners.get(key));
-      else keyOwners.set(key, index);
+    const identity = getStablePostingIdentity(row);
+    if (identity) identities.set(index, identity);
+    for (const key of getDedupeKeys(row, index, identity)) {
+      if (!membersByKey.has(key)) membersByKey.set(key, []);
+      membersByKey.get(key).push(index);
     }
   });
+  const linkKey = createDedupeLinker(find, (left, right) => { parents[right] = left; }, variants, identities);
+  for (const key of [...membersByKey.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+    linkKey(key, membersByKey.get(key));
+  }
 
   const groups = new Map();
 
@@ -191,7 +238,7 @@ function selectDedupedRows(rows, sliceName) {
   let duplicateGroupsResolved = 0;
   let removedDuplicateRows = 0;
 
-  for (const [groupKey, entries] of groups.entries()) {
+  for (const entries of groups.values()) {
     const sortedEntries = [...entries].sort((a, b) => {
       const rowDiff = compareRows(a.row, b.row);
       if (rowDiff !== 0) return rowDiff;
@@ -203,6 +250,7 @@ function selectDedupedRows(rows, sliceName) {
     const selectionReason = buildSelectionReason(selected, groupSize);
     const selectedOutputRow = {
       ...selected,
+      ...mergeEmploymentEvidence(entries.map(entry => entry.row)),
       DedupeSelected: true,
       DedupeSelectionReason: selectionReason,
       DedupeGroupSize: groupSize,
@@ -223,7 +271,7 @@ function selectDedupedRows(rows, sliceName) {
 
       decisions.push({
         SliceName: sliceName,
-        DuplicateGroupKey: groupKey,
+        DuplicateGroupKey: entries.at(-1).index,
         DedupeGroupSize: groupSize,
         SelectedCompany: selected.Company,
         SelectedTitle: selected.Title,
@@ -251,6 +299,8 @@ function selectDedupedRows(rows, sliceName) {
 }
 
 module.exports = {
+  createDedupeLinker,
+  getStablePostingIdentity,
   buildSelectionReason,
   compareRows,
   getDedupeKeys,

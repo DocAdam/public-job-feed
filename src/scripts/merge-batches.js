@@ -1,10 +1,10 @@
 const fs = require("fs/promises");
+const { createHash } = require("node:crypto");
 const path = require("path");
 const { rowsToCsv, writeLargeCsvFile } = require("../lib/csv");
 const {
   ensureDir,
-  fromRoot,
-  readJsonFile,
+  iterateStrictLineJsonArrayFile,
   writeJsonFile,
   writeJsonObjectFile,
   writeTextFile,
@@ -16,19 +16,18 @@ const {
   duplicateSummaryHeaders,
   duplicatesHeaders,
   formatCsvValue,
-  publicFeedHeaders,
+  mergedPublicFeedHeaders,
   qualitySummaryHeaders,
   remoteSummaryHeaders,
   salarySummaryHeaders,
   writerFitSummaryHeaders,
 } = require("../lib/job-export");
-const { normalizeTitle, readJobTitles } = require("../lib/job-titles");
+const { normalizeTitle, parseJobTitlesMarkdown } = require("../lib/job-titles");
+const { hash, batchFiles, readEvidence, shaFile, processingRules, receiptName, regularFile, selectBatches, supportedAts } = require("../lib/feed-release-evidence");
+const { leaf, replayContext } = require("../lib/replay-input");
+const { cleanText, parseDateTime, getBoardKey, getLatestLiveFetchByBoard, updateLatestLiveFetchByBoard, isLiveFetch } = require("../lib/batch-history");
+const { filterExcludedBoards } = require("../lib/public-feed-board-exclusions");
 
-const batchIndexPath = fromRoot("data", "jobs", "index", "batch-index.json");
-const mergedRoot = fromRoot("data", "jobs", "merged");
-const publicRoot = fromRoot("data", "jobs", "public");
-const jobTitlesPath = fromRoot("data", "config", "job-titles.md");
-const supportedAts = ["ashby", "greenhouse", "lever", "workday", "bamboohr", "icims"];
 
 const mergedSummaryHeaders = [
   "GeneratedAt",
@@ -67,13 +66,6 @@ const mergedSummaryHeaders = [
   "DemotedHighScoreCount",
 ];
 
-const mergedPublicFeedHeaders = [
-  "SourceBatch",
-  "SourceATSCount",
-  "CrossATSDuplicate",
-  "CrossATSDuplicateATSList",
-  ...publicFeedHeaders,
-];
 const mergedDuplicatesHeaders = [
   "SourceBatch",
   "SourceATSCount",
@@ -100,48 +92,6 @@ const atsSummaryHeaders = [
   "PossibleDuplicateCount",
   "CrossATSDuplicateCount",
 ];
-
-function getArgValue(name, fallback) {
-  const index = process.argv.indexOf(name);
-  if (index === -1 || index + 1 >= process.argv.length) {
-    return fallback;
-  }
-
-  return process.argv[index + 1];
-}
-
-function parseBoolean(value, fallback) {
-  if (value === undefined || value === null) {
-    return fallback;
-  }
-
-  return String(value).toLowerCase() !== "false";
-}
-
-function timestampForName() {
-  return new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-}
-
-async function fileExists(filePath) {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch (error) {
-    return false;
-  }
-}
-
-function selectRows(headers, rows) {
-  return rows.map((row) => {
-    const selected = {};
-
-    for (const header of headers) {
-      selected[header] = row[header];
-    }
-
-    return selected;
-  });
-}
 
 function selectRow(headers, row) {
   const selected = {};
@@ -177,7 +127,7 @@ function getOutputPaths(outputDir) {
   };
 }
 
-function getPublicLatestPaths() {
+function getPublicLatestPaths(publicRoot) {
   return {
     publicFeedCsv: path.join(publicRoot, "public-job-feed-latest.csv"),
     publicFeedJson: path.join(publicRoot, "public-job-feed-latest.json"),
@@ -371,53 +321,6 @@ function createAtsSummaryRows(jobRows) {
     .filter((row) => row.Rows > 0);
 }
 
-function cleanText(value) {
-  if (value === null || value === undefined) {
-    return "";
-  }
-
-  return String(value).trim();
-}
-
-function parseDateTime(value) {
-  const timestamp = Date.parse(cleanText(value));
-  return Number.isFinite(timestamp) ? timestamp : 0;
-}
-
-function getBoardKey(row) {
-  const ats = cleanText(row.ATS).toLowerCase();
-  const slug = cleanText(row.CatalogSlug).toLowerCase();
-  return ats && slug ? `${ats}|${slug}` : "";
-}
-
-function getLatestLiveFetchByBoard(fetchLogRows) {
-  const latest = new Map();
-
-  updateLatestLiveFetchByBoard(latest, fetchLogRows);
-  return latest;
-}
-
-function updateLatestLiveFetchByBoard(latest, fetchLogRows, sourceBatch = "") {
-  const liveStatuses = new Set(["success", "empty"]);
-
-  for (const row of fetchLogRows) {
-    const status = cleanText(row.Status).toLowerCase();
-    if (!liveStatuses.has(status)) {
-      continue;
-    }
-
-    const key = getBoardKey(row);
-    if (!key) {
-      continue;
-    }
-
-    const current = latest.get(key);
-    if (!current || parseDateTime(row.FetchedAt) >= parseDateTime(current.FetchedAt)) {
-      latest.set(key, sourceBatch ? { ...row, SourceBatch: sourceBatch } : row);
-    }
-  }
-}
-
 function keepFreshBoardRow(row, latestLiveFetchByBoard, sourceBatch = row.SourceBatch) {
   const key = getBoardKey(row);
   const latestFetch = key ? latestLiveFetchByBoard.get(key) : null;
@@ -447,17 +350,27 @@ function filterSupersededBoardRows(rows, fetchLogRows) {
   };
 }
 
-async function readBatchRows(batch, latestLiveFetchByBoard = null) {
+async function readBatchFeed(batch, expected) {
   const feedPath = path.join(batch.BatchFolder, "public-job-feed-batch.json");
-  const rows = await readJsonFile(feedPath);
-
-  if (!Array.isArray(rows)) {
-    throw new Error(`Batch feed is not an array: ${feedPath}`);
+  const { bytes, digest } = await readEvidence(feedPath, expected);
+  const rows = JSON.parse(bytes);
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row) ||
+      (batch.ATS && cleanText(row.ATS).toLowerCase() !== cleanText(batch.ATS).toLowerCase()))) {
+    throw new Error("Invalid batch feed or provider: " + feedPath);
   }
+  if (batch.PublicFeedRows !== undefined && rows.length !== batch.PublicFeedRows) throw new Error("Batch row count mismatch: " + batch.BatchName);
+  return { rows, digest };
+}
 
+async function readBatchRows(batch, latestLiveFetchByBoard = null, expected, expectedBoards = new Set()) {
+  const { rows, digest } = await readBatchFeed(batch, expected);
   const selectedRows = [];
-
   for (const row of rows) {
+    const board = getBoardKey(row);
+    const observation = latestLiveFetchByBoard?.get(board);
+    if (observation?.SourceBatch === batch.BatchName && observation.Status === "empty" &&
+        parseDateTime(observation.FetchedAt) === parseDateTime(row.FetchedAt)) throw new Error("Empty observation has a saved posting: " + board);
+    expectedBoards.delete(board);
     if (latestLiveFetchByBoard && !keepFreshBoardRow(row, latestLiveFetchByBoard, batch.BatchName)) {
       continue;
     }
@@ -466,21 +379,14 @@ async function readBatchRows(batch, latestLiveFetchByBoard = null) {
     selectedRows.push(row);
   }
 
-  return { rows: selectedRows, originalRowCount: rows.length };
-}
-
-async function readBatchFetchLogRows(batch) {
-  const fetchLogPath = path.join(batch.BatchFolder, "jobs-batch-fetch-log.json");
-  const rows = await readJsonFile(fetchLogPath);
-
-  if (!Array.isArray(rows)) {
-    throw new Error(`Batch fetch log is not an array: ${fetchLogPath}`);
-  }
-
-  return rows.map((row) => ({
-    ...row,
-    SourceBatch: batch.BatchName,
-  }));
+  if (expectedBoards.size) throw new Error("Successful board has no saved postings: " + [...expectedBoards].join(", "));
+  const exclusion = filterExcludedBoards(selectedRows);
+  return {
+    digest,
+    rows: exclusion.included,
+    originalRowCount: rows.length,
+    excludedBoardRowCount: exclusion.excluded.length,
+  };
 }
 
 function isLargeCsvWriteError(error) {
@@ -495,21 +401,16 @@ async function writeMergedOutputs(
   duplicateRows,
   atsSummaryRows,
   skipJson,
-  skipCsv
+  skipCsv,
+  writeFullFeed = true
 ) {
-  if (skipCsv) {
-    await fs.rm(outputPaths.publicFeedCsv, { force: true });
-    console.log(`Skipped large row CSV: ${outputPaths.publicFeedCsv}`);
-  } else {
-    await writeLargeCsvFile(outputPaths.publicFeedCsv, jobRows, mergedPublicFeedHeaders, formatCsvValue);
+  const canonical = writeFullFeed
+    ? await writeCanonicalFiles(outputPaths, jobRows, summary, skipJson, skipCsv)
+    : null;
+  if (!writeFullFeed) {
+    await writeTextFile(outputPaths.summaryCsv, rowsToCsv(mergedSummaryHeaders, [summary]));
+    await writeJsonObjectFile(outputPaths.summaryJson, summary);
   }
-  if (skipJson) {
-    console.log(`Skipped large row JSON: ${outputPaths.publicFeedJson}`);
-  } else {
-    await writeLargeJsonArrayFile(outputPaths.publicFeedJson, jobRows, (row) => selectRow(mergedPublicFeedHeaders, row));
-  }
-  await writeTextFile(outputPaths.summaryCsv, rowsToCsv(mergedSummaryHeaders, [summary]));
-  await writeJsonObjectFile(outputPaths.summaryJson, summary);
   await writeLargeCsvFile(outputPaths.duplicatesCsv, duplicateRows, mergedDuplicatesHeaders, formatCsvValue);
   await writeTextFile(outputPaths.qualitySummaryCsv, rowsToCsv(qualitySummaryHeaders, artifacts.qualitySummaryRows));
   await writeJsonFile(outputPaths.qualitySummaryJson, artifacts.qualitySummaryRows);
@@ -534,86 +435,100 @@ async function writeMergedOutputs(
   await writeJsonFile(outputPaths.duplicateSummaryJson, artifacts.duplicateSummary);
   await writeTextFile(outputPaths.atsSummaryCsv, rowsToCsv(atsSummaryHeaders, atsSummaryRows));
   await writeJsonFile(outputPaths.atsSummaryJson, atsSummaryRows);
+  return canonical;
 }
 
-async function writePublicLatest(jobRows, summary, skipJson, skipCsv) {
-  const outputPaths = getPublicLatestPaths();
-
-  await ensureDir(publicRoot);
-  if (skipCsv) {
-    await fs.rm(outputPaths.publicFeedCsv, { force: true });
-    console.log(`Skipped large row CSV: ${outputPaths.publicFeedCsv}`);
-  } else {
-    await writeLargeCsvFile(outputPaths.publicFeedCsv, jobRows, mergedPublicFeedHeaders, formatCsvValue);
-  }
-  if (skipJson) {
-    console.log(`Skipped large row JSON: ${outputPaths.publicFeedJson}`);
-  } else {
-    await writeLargeJsonArrayFile(outputPaths.publicFeedJson, jobRows, (row) => selectRow(mergedPublicFeedHeaders, row));
-  }
-  await writeTextFile(outputPaths.summaryCsv, rowsToCsv(mergedSummaryHeaders, [summary]));
-  await writeJsonObjectFile(outputPaths.summaryJson, summary);
+async function replaceWithRelativeSymlink(linkPath, targetPath) {
+  const relativeTarget = path.relative(path.dirname(linkPath), targetPath);
+  await fs.rm(linkPath, { force: true });
+  await fs.symlink(relativeTarget, linkPath);
 }
 
-async function main() {
-  const ats = getArgValue("--ats", "ashby").toLowerCase();
-  const outputName = getArgValue("--output-name", `${ats}-public-feed-merged-${timestampForName()}`);
-  const includeReview = parseBoolean(getArgValue("--include-review", "true"), true);
-  const skipJson = parseBoolean(getArgValue("--skip-json", "false"), false);
-  const skipCsv = parseBoolean(getArgValue("--skip-csv", "false"), false);
+async function linkMergedCurrentFeed(outputPaths, skipJson, skipCsv, publicRoot) {
+  const publicPaths = getPublicLatestPaths(publicRoot);
+  if (!skipCsv) await replaceWithRelativeSymlink(outputPaths.publicFeedCsv, publicPaths.publicFeedCsv);
+  if (!skipJson) await replaceWithRelativeSymlink(outputPaths.publicFeedJson, publicPaths.publicFeedJson);
+}
 
-  if (![...supportedAts, "all"].includes(ats)) {
-    console.log("Only Ashby, Greenhouse, Lever, and all batch merging are supported right now.");
-    process.exitCode = 1;
-    return;
+async function writeCanonicalFiles(paths, jobRows, summary, skipJson, skipCsv) {
+  const digests = {};
+  if (!skipCsv) {
+    const digest = createHash("sha256");
+    await writeLargeCsvFile(paths.publicFeedCsv, jobRows, mergedPublicFeedHeaders, formatCsvValue, digest);
+    digests[path.basename(paths.publicFeedCsv)] = digest.digest("hex");
   }
-
-  if (!(await fileExists(batchIndexPath))) {
-    console.log("Batch index file is missing.");
-    console.log(`Expected: ${batchIndexPath}`);
-    console.log("Run:");
-    console.log("  npm run jobs:index-batches");
-    process.exitCode = 1;
-    return;
+  if (!skipJson) {
+    const digest = createHash("sha256");
+    await writeLargeJsonArrayFile(paths.publicFeedJson, jobRows, row => selectRow(mergedPublicFeedHeaders, row), digest);
+    digests[path.basename(paths.publicFeedJson)] = digest.digest("hex");
   }
+  const csv = rowsToCsv(mergedSummaryHeaders, [summary]);
+  const json = JSON.stringify(summary, null, 2) + "\n";
+  await writeTextFile(paths.summaryCsv, csv);
+  await writeTextFile(paths.summaryJson, json);
+  digests[path.basename(paths.summaryCsv)] = hash(csv);
+  digests[path.basename(paths.summaryJson)] = hash(json);
+  return digests;
+}
 
-  const batchIndex = await readJsonFile(batchIndexPath);
-  const selectedBatches = batchIndex.filter((row) => {
-    const rowAts = String(row.ATS || "").toLowerCase();
-
-    if (row.IndexStatus !== "OK") {
-      return false;
-    }
-
-    if (ats === "all") {
-      return supportedAts.includes(rowAts);
-    }
-
-    return rowAts === ats;
-  });
-
-  if (selectedBatches.length === 0) {
-    console.log(`No OK ${ats} batches found in the batch index.`);
-    console.log("Run:");
-    console.log("  npm run jobs:index-batches");
-    return;
+function verifyCanonicalOutputs(emitted, saved) {
+  for (const [name, digest] of Object.entries(emitted)) {
+    if (saved[name] !== digest) throw new Error("Canonical output differs from producer: " + name);
   }
+}
 
-  const generatedAt = new Date().toISOString();
-  const outputDir = path.join(mergedRoot, outputName);
+async function mergeBatches(context) {
+  const { ats, generatedAt, batchIndexPath, batchesRoot, outputDir, titlesPath, includeReview, skipJson, skipCsv, publicRoot } = context;
+  const rules = await processingRules();
+  const index = await readEvidence(batchIndexPath);
+  const selectedBatches = selectBatches(JSON.parse(index.bytes), ats);
+  const inputs = { Index: batchIndexPath, IndexSHA256: index.digest, Batches: [] };
   const outputPaths = getOutputPaths(outputDir);
-  const titleRecords = await readJobTitles(jobTitlesPath);
-  let mergedRows = [];
+  const titles = await readEvidence(titlesPath);
+  const titleRecords = parseJobTitlesMarkdown(titles.bytes.toString("utf8"));
+  inputs.Titles = { File: titlesPath, SHA256: titles.digest };
+  const names = new Set();
   const latestLiveFetchByBoard = new Map();
-
+  let mergedRows = [];
+  let excludedBoardRowCount = 0;
   for (const batch of selectedBatches) {
-    updateLatestLiveFetchByBoard(
-      latestLiveFetchByBoard,
-      await readBatchFetchLogRows(batch),
-      batch.BatchName
-    );
+    const name = leaf(batch.BatchName);
+    if (!Number.isSafeInteger(batch.PublicFeedRows) || batch.PublicFeedRows < 0) throw new Error("Invalid indexed count: " + name);
+    if (names.has(name)) throw new Error("Duplicate batch: " + name);
+    names.add(name);
+    batch.BatchFolder = path.join(batchesRoot, name);
+    const evidence = { BatchName: name, ATS: batch.ATS, GeneratedAt: batch.GeneratedAt || null,
+      PreviouslyHashed: Boolean(batch.SourceSHA256), SHA256: {} };
+    for (const file of batchFiles) {
+      const filePath = path.join(batch.BatchFolder, file);
+      const expected = batch.SourceSHA256?.[file];
+      if (batch.SourceSHA256 && !expected) throw new Error("Missing index digest: " + filePath);
+      if (file === batchFiles[2]) continue;
+      const { bytes, digest } = await readEvidence(filePath, expected);
+      evidence.SHA256[file] = digest;
+      const data = JSON.parse(bytes);
+      if (file === batchFiles[0]) {
+        if (!data || Array.isArray(data) || typeof data !== "object" ||
+            (data.JobsFetched !== undefined && data.JobsFetched !== batch.PublicFeedRows) ||
+            (data.ATS && cleanText(data.ATS).toLowerCase() !== cleanText(batch.ATS).toLowerCase())) throw new Error("Invalid batch summary: " + filePath);
+      } else {
+        if (!Array.isArray(data) || data.some(row => !row || !row.Status ||
+            (isLiveFetch(row) && (!getBoardKey(row) || !Number.isFinite(Date.parse(row.FetchedAt)) ||
+             (cleanText(row.Status).toLowerCase() === "empty" && (Number(row.JobCount) > 0 || Number(row.JobsFound) > 0)) ||
+             cleanText(row.ATS).toLowerCase() !== cleanText(batch.ATS).toLowerCase())))) throw new Error("Invalid batch log: " + filePath);
+        if (!batch.PublicFeedRows && data.some(row => row.Status === "success")) throw new Error("Successful board has no saved postings: " + name);
+        updateLatestLiveFetchByBoard(latestLiveFetchByBoard, data, name);
+      }
+    }
+    inputs.Batches.push(evidence);
   }
-
+  if (!latestLiveFetchByBoard.size) throw new Error("No successful or confirmed empty board evidence");
+  const successBoards = new Map();
+  for (const [board, observation] of latestLiveFetchByBoard) {
+    if (cleanText(observation.Status).toLowerCase() !== "success") continue;
+    if (!successBoards.has(observation.SourceBatch)) successBoards.set(observation.SourceBatch, new Set());
+    successBoards.get(observation.SourceBatch).add(board);
+  }
   const latestBatchNames = new Set(
     Array.from(latestLiveFetchByBoard.values(), (row) => cleanText(row.SourceBatch)).filter(Boolean)
   );
@@ -626,15 +541,26 @@ async function main() {
     `Freshness prefilter: reading ${batchesToRead.length}/${selectedBatches.length} batches that can contribute current rows.`
   );
 
-  for (const batch of batchesToRead) {
-    const batchRows = await readBatchRows(batch, latestLiveFetchByBoard);
-    for (const row of batchRows.rows) {
-      mergedRows.push(row);
+  const contributing = new Set(batchesToRead);
+  for (const [position, batch] of selectedBatches.entries()) {
+    const file = batchFiles[2];
+    const expected = batch.SourceSHA256?.[file];
+    const evidence = inputs.Batches[position];
+    if (!contributing.has(batch)) {
+      const filePath = path.join(batch.BatchFolder, file);
+      await regularFile(filePath);
+      evidence.SHA256[file] = expected ? await shaFile(filePath) : (await readBatchFeed(batch)).digest;
+      if (expected && evidence.SHA256[file] !== expected) throw new Error("Input digest changed: " + filePath);
+      continue;
     }
+    const batchRows = await readBatchRows(batch, latestLiveFetchByBoard, expected, successBoards.get(batch.BatchName));
+    evidence.SHA256[file] = batchRows.digest;
+    excludedBoardRowCount += batchRows.excludedBoardRowCount;
+    for (const row of batchRows.rows) mergedRows.push(row);
   }
 
   const freshnessFilter = {
-    removedCount: Math.max(0, indexedRowCount - mergedRows.length),
+    removedCount: Math.max(0, indexedRowCount - mergedRows.length - excludedBoardRowCount),
     refreshedBoardCount: latestLiveFetchByBoard.size,
   };
 
@@ -642,10 +568,22 @@ async function main() {
     mergedRows = mergedRows.filter((row) => row.ExportQualityFlag === "OK");
   }
 
-  await ensureDir(outputDir);
+  context.onInputsVerified?.();
+  const curated = await context.curated(titleRecords, generatedAt);
+  inputs.Curated = curated.evidence;
+  mergedRows.push(...curated.rows);
+  console.log(`Approved curated submissions included: ${curated.rows.length}`);
+
+  const finalExclusion = filterExcludedBoards(mergedRows);
+  mergedRows = finalExclusion.included;
+  excludedBoardRowCount += finalExclusion.excluded.length;
+
+  if (publicRoot) await ensureDir(outputDir);
+  else await fs.mkdir(outputDir, { mode: 0o700 });
 
   const artifacts = buildJobExportArtifacts(mergedRows, [], titleRecords, generatedAt, {
     includePublicFeedRows: false,
+    cleanDisplayTitles: true,
   });
   artifacts.jobRows = addCrossAtsFields(artifacts.jobRows);
   const duplicateRows = createMergedDuplicateRows(artifacts.jobRows);
@@ -658,8 +596,9 @@ async function main() {
     generatedAt
   );
 
+  let canonicalDigests;
   try {
-    await writeMergedOutputs(
+    canonicalDigests = await writeMergedOutputs(
       outputPaths,
       artifacts.jobRows,
       summary,
@@ -667,11 +606,13 @@ async function main() {
       duplicateRows,
       atsSummaryRows,
       skipJson,
-      skipCsv
+      skipCsv,
+      !publicRoot
     );
 
-    if (ats === "all") {
-      await writePublicLatest(artifacts.jobRows, summary, skipJson, skipCsv);
+    if (publicRoot) {
+      canonicalDigests = await writeCanonicalFiles(getPublicLatestPaths(publicRoot), artifacts.jobRows, summary, skipJson, skipCsv);
+      await linkMergedCurrentFeed(outputPaths, skipJson, skipCsv, publicRoot);
     }
   } catch (error) {
     if (isLargeCsvWriteError(error)) {
@@ -687,6 +628,7 @@ async function main() {
   console.log(`Batches merged: ${selectedBatches.length}`);
   console.log(`Boards with latest success/empty fetch: ${freshnessFilter.refreshedBoardCount}`);
   console.log(`Superseded older board rows removed: ${freshnessFilter.removedCount}`);
+  console.log(`Configured board rows excluded: ${excludedBoardRowCount}`);
   console.log(`Rows merged: ${artifacts.jobRows.length}`);
   console.log(`Possible duplicates: ${artifacts.duplicateSummary.PossibleDuplicateCount}`);
   console.log(`Duplicate groups: ${artifacts.duplicateSummary.DuplicateGroupCount}`);
@@ -697,12 +639,33 @@ async function main() {
   if (skipCsv) {
     console.log("Large row CSV outputs were skipped because --skip-csv true was provided.");
   }
-  if (ats === "all") {
-    console.log("Public latest folder:");
-    console.log(publicRoot);
+  console.log("Output folder:", outputDir);
+  if (JSON.stringify(rules) !== JSON.stringify(await processingRules())) throw new Error("Merge rules changed during processing");
+  return { canonicalDigests, RunId: context.runId, Inputs: inputs, FeedGeneratedAt: generatedAt, RowCount: summary.TotalRows,
+    Rules: rules, Options: { ats, includeReview, skipJson, skipCsv } };
+}
+
+async function main(args = process.argv.slice(2)) {
+  const context = await replayContext(args);
+  const { canonicalDigests, ...result } = await mergeBatches(context);
+  const outputs = {};
+  const canonicalJson = getOutputPaths(context.outputDir).publicFeedJson;
+  for (const name of await fs.readdir(context.outputDir)) {
+    const file = path.join(context.outputDir, name);
+    if (file === canonicalJson) {
+      const digest = createHash("sha256");
+      for await (const _row of iterateStrictLineJsonArrayFile(file, { expectedRows: result.RowCount, digest })) {
+        // Validate the candidate in the receipt's existing hash pass.
+      }
+      outputs[name] = digest.digest("hex");
+    } else {
+      outputs[name] = await shaFile(file);
+    }
   }
-  console.log("Output folder:");
-  console.log(outputDir);
+  verifyCanonicalOutputs(canonicalDigests, outputs);
+  const receipt = path.join(context.outputDir, receiptName);
+  await writeJsonFile(receipt + ".tmp", { ...result, State: "CANDIDATE", Destination: context.outputDir, Outputs: outputs });
+  await fs.rename(receipt + ".tmp", receipt);
 }
 
 if (require.main === module) {
@@ -717,5 +680,8 @@ module.exports = {
   getLatestLiveFetchByBoard,
   keepFreshBoardRow,
   main,
+  mergeBatches,
+  verifyCanonicalOutputs,
+  readBatchRows,
   updateLatestLiveFetchByBoard,
 };

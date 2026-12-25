@@ -484,6 +484,7 @@ function buildMarkdown(generatedAt, summary, fetchHealthRows, publicHealthRows, 
 }
 
 async function main() {
+  require('../lib/board-cooperative-pilot').assertReleaseChildWrite('ats-health', outputDir);
   const generatedAt = new Date().toISOString();
   const [batchIndexRows, fetchLogRows, publicRows, crawlQueueRows] = await Promise.all([
     readJsonIfExists(batchIndexPath, []),
@@ -502,7 +503,7 @@ async function main() {
     buildSummary(generatedAt, fetchHealthRows, publicHealthRows, catalogHealthRows, recommendationRows),
   ];
 
-  await Promise.all([
+  const writes = [
     writeCsv(path.join(outputDir, "ats-health-summary.csv"), summaryHeaders, summaryRows),
     writeJsonFile(path.join(outputDir, "ats-health-summary.json"), summaryRows[0]),
     writeCsv(path.join(outputDir, "ats-fetch-health.csv"), fetchHealthHeaders, fetchHealthRows),
@@ -518,7 +519,12 @@ async function main() {
       buildMarkdown(generatedAt, summaryRows[0], fetchHealthRows, publicHealthRows, recommendationRows),
       "utf8"
     ),
-  ]);
+  ];
+  if (process.env.PJF_RELEASE_CHILD_ID && require('../lib/board-cooperative-pilot').active()) {
+    const results=await Promise.allSettled(writes);
+    const failed=results.find(result=>result.status==='rejected');
+    if(failed)throw failed.reason;
+  } else await Promise.all(writes);
 
   console.log("ATS health report complete.");
   console.log(`ATS represented: ${atsList.length}`);
@@ -533,7 +539,8 @@ async function main() {
   console.log(outputDir);
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+module.exports = { main };

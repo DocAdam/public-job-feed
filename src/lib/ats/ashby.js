@@ -1,3 +1,4 @@
+const { validateBoardPostings } = require("../failure-diagnostics");
 const { fetchJson } = require("../http");
 
 function cleanText(value) {
@@ -27,10 +28,17 @@ function getAshbyFetchUrl(slug) {
   return `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}`;
 }
 
+function validateAshbyResponse(result) {
+  return validateBoardPostings(result, {
+    listKey: "jobs",
+    postingFields: ["title", "jobUrl", "applyUrl"],
+  });
+}
+
 async function fetchAshbyBoard(slug) {
   const fetchUrl = getAshbyFetchUrl(slug);
   const result = await fetchJson(fetchUrl);
-  const jobs = result.data && Array.isArray(result.data.jobs) ? result.data.jobs : [];
+  const jobs = validateAshbyResponse(result);
 
   return {
     fetchUrl,
@@ -41,6 +49,7 @@ async function fetchAshbyBoard(slug) {
 }
 
 module.exports = {
+  validateAshbyResponse,
   fetchAshbyBoard,
   getAshbyFetchUrl,
   getAshbySlugFromUrl,

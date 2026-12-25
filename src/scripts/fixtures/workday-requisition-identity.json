@@ -1,0 +1,19 @@
+{
+  "source": "Derived from 20260715-0556/03_top_matches_full.csv, SHA-256 9765a7dc02928502a0d57669317370ccdfd954c740b51916159f8fa3d5b7aa3b. The board, raw ID, URLs and fetch time are replay evidence. The titles are fixture labels.",
+  "common": {
+    "ATS": "workday",
+    "CatalogSlug": "ffive|wd5|f5jobs",
+    "RawJobId": "0",
+    "FetchedAt": "2026-07-15T04:16:58.064Z"
+  },
+  "postings": [
+    {
+      "Title": "Sr Technical Training Developer",
+      "URL": "https://ffive.wd5.myworkdayjobs.com/f5jobs/job/Addlestone/Sr-Technical-Training-Developer_RP1037989-1"
+    },
+    {
+      "Title": "Technical Writer III",
+      "URL": "https://ffive.wd5.myworkdayjobs.com/f5jobs/job/F5-Tower/Technical-Writer-III_RP1036504"
+    }
+  ]
+}

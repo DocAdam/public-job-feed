@@ -1,7 +1,8 @@
 const fs = require("fs/promises");
 const path = require("path");
 const { parseCsvRecords } = require("../lib/csv");
-const { ensureDir, fromRoot, writeJsonFile } = require("../lib/files");
+const { requireIndependentDirectory, writableFile } = require("../lib/package-history-guard");
+const { ensureDir, fromRoot, writeJsonFile, writeTextFile } = require("../lib/files");
 
 const defaultPackageDir = fromRoot("data", "jobs", "gsheet-package", "latest");
 const reportsDir = fromRoot("data", "jobs", "reports");
@@ -44,9 +45,8 @@ function parseArgs(args) {
 function printUsage() {
   console.log(`Usage:
   npm run jobs:gsheet-clean-url-artifacts
-  npm run jobs:gsheet-clean-url-artifacts -- --apply
   npm run jobs:gsheet-clean-url-artifacts -- --package-dir data/jobs/gsheet-package/YYYYMMDD-HHMM
-  npm run jobs:gsheet-clean-url-artifacts -- --package-dir data/jobs/gsheet-package/YYYYMMDD-HHMM --apply
+  npm run jobs:gsheet-clean-url-artifacts -- --package-dir /path/to/independent-working-copy --apply
 
 Options:
   --package-dir  Package folder to inspect. Defaults to data/jobs/gsheet-package/latest.
@@ -304,7 +304,7 @@ function printResult({ options, inspection, filesDeleted }) {
 async function writeReports(report) {
   await ensureDir(reportsDir);
   await writeJsonFile(reportJsonPath, report);
-  await fs.writeFile(reportMarkdownPath, buildMarkdownReport(report), "utf8");
+  await writeTextFile(reportMarkdownPath, buildMarkdownReport(report));
 }
 
 async function main() {
@@ -314,7 +314,14 @@ async function main() {
     return;
   }
 
+  if (options.apply) await requireIndependentDirectory(options.packageDir);
+  await requireIndependentDirectory(reportsDir);
+  await writableFile(reportJsonPath);
+  await writableFile(reportMarkdownPath);
   const inspection = await inspectPackage(options);
+  if (options.apply) {
+    for (const file of inspection.filesWouldDelete) await writableFile(file);
+  }
   const filesDeleted = options.apply && inspection.safetyStatus === "PASS"
     ? await deleteArtifacts(inspection.filesWouldDelete)
     : [];
