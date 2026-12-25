@@ -49,6 +49,7 @@ function createSliceIterators(db, sliceName) {
 async function pair(fileBase, makeRows, headers) { await writeRecords(`${fileBase}.csv`, makeRows(), "csv", headers); await writeRecords(`${fileBase}.json`, makeRows(), "json", headers); }
 async function main() {
   const runDir = path.resolve(arg("--run-dir", "")), outputDir = path.resolve(arg("--output-dir", ""));
+  require('../lib/board-cooperative-pilot').assertIndependentReleaseDestination(outputDir);
   if (!runDir || !outputDir) throw new Error("Provide --run-dir and --output-dir.");
   const manifest = JSON.parse(await fs.readFile(path.join(runDir, "manifest.json"), "utf8"));
   const slices = manifest.Profile === "full" ? fullSlices : ["deduped-top"];

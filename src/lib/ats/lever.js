@@ -1,4 +1,5 @@
-const { fetchJson } = require("../http");
+const { validateBoardPostings } = require("../failure-diagnostics");
+const { fetchFullBoardJson } = require("../http");
 
 function cleanText(value) {
   if (value === null || value === undefined) {
@@ -27,10 +28,16 @@ function getLeverFetchUrl(slug) {
   return `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`;
 }
 
+function validateLeverResponse(result) {
+  return validateBoardPostings(result, {
+    postingFields: ["text", "hostedUrl"],
+  });
+}
+
 async function fetchLeverBoard(slug) {
   const fetchUrl = getLeverFetchUrl(slug);
-  const result = await fetchJson(fetchUrl);
-  const jobs = Array.isArray(result.data) ? result.data : [];
+  const result = await fetchFullBoardJson(fetchUrl);
+  const jobs = validateLeverResponse(result);
 
   return {
     fetchUrl,
@@ -41,6 +48,7 @@ async function fetchLeverBoard(slug) {
 }
 
 module.exports = {
+  validateLeverResponse,
   fetchLeverBoard,
   getLeverFetchUrl,
   getLeverSlugFromUrl,

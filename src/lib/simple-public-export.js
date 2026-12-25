@@ -1,4 +1,8 @@
+const { displayEmploymentType } = require("./employment-type");
 const { categorizeTitle } = require("./title-category");
+const { getPublicJobUrl } = require("./public-job-url-overrides");
+const { readWorkArrangement } = require("./work-arrangement");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 
 const SIMPLE_PUBLIC_HEADERS = [
   "Title",
@@ -16,6 +20,7 @@ const SIMPLE_PUBLIC_HEADERS = [
   "Age (Days)",
   "Last Checked",
   "Source",
+  "Employment Type",
 ];
 
 const SIMPLE_FORMULA_HEADERS = [
@@ -34,6 +39,7 @@ const SIMPLE_FORMULA_HEADERS = [
   "Age (Days)",
   "Last Checked",
   "Source",
+  "Employment Type",
 ];
 
 const START_HERE_HEADERS = [
@@ -182,20 +188,21 @@ function buildHyperlinkFormula(url) {
 function buildSimplePublicRow(row, reportRunDate) {
   return {
     Title: row.Title || "",
-    Company: row.Company || "",
+    Company: resolveCompanyDisplayName(row),
     Location: row.Location || "",
-    "Apply Link": row.URL || "",
+    "Apply Link": getPublicJobUrl(row),
     "Additional Apply Links": "",
     "Writer Fit Score": row.WriterFitScore || "",
     "Fit Tier": row.WriterFitTier || "",
     "Why It Matched": buildWhyItMatched(row),
     "Role Type": buildRoleType(row),
-    "Work Arrangement": row.RemoteStatus || "",
+    "Work Arrangement": readWorkArrangement(row),
     Salary: row.SalaryText || "",
     "Posted Date": formatUtcDate(row.DatePosted),
     "Age (Days)": getAgeDays(row.DatePosted, reportRunDate),
     "Last Checked": formatUtcDateTime(row.FetchedAt),
     Source: row.ATS || "",
+    "Employment Type": displayEmploymentType(row),
   };
 }
 
@@ -206,7 +213,7 @@ function buildSimpleFormulaRow(row, reportRunDate) {
     Title: simpleRow.Title,
     Company: simpleRow.Company,
     Location: simpleRow.Location,
-    Apply: buildHyperlinkFormula(row.URL),
+    Apply: buildHyperlinkFormula(simpleRow["Apply Link"]),
     "Additional Apply Links": "",
     "Writer Fit Score": simpleRow["Writer Fit Score"],
     "Fit Tier": simpleRow["Fit Tier"],
@@ -218,6 +225,7 @@ function buildSimpleFormulaRow(row, reportRunDate) {
     "Age (Days)": simpleRow["Age (Days)"],
     "Last Checked": simpleRow["Last Checked"],
     Source: simpleRow.Source,
+    "Employment Type": simpleRow["Employment Type"],
     // Not written as a formula-export column. It lets multi-location grouping
     // retain raw alternate URLs while the visible Apply column stays a formula.
     "Apply Link": simpleRow["Apply Link"],
@@ -233,7 +241,7 @@ function buildStartHereRow(reportRunDate, recommendedFile, totalTopMatches, cove
     "Recommended File": recommendedFile,
     "Recommended Tabs": "Good Documentation Jobs | Remote Jobs",
     Notes:
-      "Job age is based on Posted Date and Report Run Date; blank age means the ATS supplied no posting date. Last Checked shows when the board result was verified. Coverage percent means catalog entries accounted for, not boards checked recently. Always click Apply Link to confirm the job is still open.",
+      "Posted Date can be a source publication, creation, update, or start date; it is not a verified original posting date. Age (Days) uses that date and the report date. A blank age can mean the source date is missing or cannot be parsed, including relative dates. Last Checked shows when the job was observed. Coverage percent means catalog entries accounted for, not boards checked recently. Always click Apply Link to confirm the job is still open.",
   };
 }
 

@@ -1,12 +1,20 @@
+const perf = require("./run-performance");
 const nodeFs = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
-const readline = require("readline");
 
 const projectRoot = path.resolve(__dirname, "../..");
 
 function fromRoot(...parts) {
   return path.join(projectRoot, ...parts);
+}
+
+function getTestReportsDir() {
+  const index = process.argv.indexOf("--report-dir", 2);
+  if (index < 0) return fromRoot("data", "jobs", "reports");
+  const directory = process.argv[index + 1];
+  if (!directory || directory.startsWith("--")) throw new Error("--report-dir requires a directory");
+  return path.resolve(directory);
 }
 
 async function ensureDir(dirPath) {
@@ -48,98 +56,98 @@ async function readJsonFile(filePath) {
   return JSON.parse(text);
 }
 
-async function readLargeJsonArrayFile(filePath) {
-  const rows = [];
-  for await (const row of iterateLargeJsonArrayFile(filePath)) {
-    rows.push(row);
+async function readCanonicalFeedSummary(filePath) {
+  const summary = await readJsonFile(path.join(path.dirname(filePath), "public-job-feed-latest-summary.json"));
+  if (!Number.isSafeInteger(summary?.TotalRows) || summary.TotalRows < 0) {
+    throw new Error("Invalid canonical feed row count");
   }
+  return summary;
+}
+
+async function readLargeJsonArrayFile(filePath, options) {
+  const rows = [];
+  for await (const row of iterateLargeJsonArrayFile(filePath, options)) rows.push(row);
   return rows;
 }
 
-async function* iterateLargeJsonArrayFile(filePath) {
-  const stream = nodeFs.createReadStream(filePath, { encoding: "utf8" });
-  const lines = readline.createInterface({
-    input: stream,
-    crlfDelay: Infinity,
-  });
-
-  try {
-    for await (const line of lines) {
-      const trimmed = line.trim();
-
-      if (!trimmed || trimmed === "[" || trimmed === "]") {
-        continue;
-      }
-
-      const jsonText = trimmed.endsWith(",") ? trimmed.slice(0, -1) : trimmed;
-      yield JSON.parse(jsonText);
-    }
-  } catch (error) {
-    stream.destroy();
-    throw error;
-  } finally {
-    lines.close();
-    stream.destroy();
-  }
-
+async function* iterateLargeJsonArrayFile(filePath, options) {
+  for await (const { row } of iterateStrictLineJsonArrayFile(filePath, options)) yield row;
 }
 
-async function* iterateStrictLineJsonArrayFile(filePath) {
-  const stream = nodeFs.createReadStream(filePath, { encoding: "utf8" });
-  const lines = readline.createInterface({
-    input: stream,
-    crlfDelay: Infinity,
-  });
-  let lineNumber = 0;
-  let sawOpeningBracket = false;
-  let sawClosingBracket = false;
+// Scan only the outer array and object boundaries. JSON.parse owns the object
+// grammar. Keep one unfinished object even when the whole array is on one line.
+async function* iterateStrictLineJsonArrayFile(filePath, { expectedRows, digest } = {}) {
+  if (expectedRows === undefined && path.resolve(filePath) === fromRoot("data/jobs/public/public-job-feed-latest.json")) {
+    expectedRows = (await readCanonicalFeedSummary(filePath)).TotalRows;
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let state = "opening";
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  let lineNumber = 1;
+  let objectLine = 0;
+  let count = 0;
+  let parts = [];
 
+  const stream = nodeFs.createReadStream(filePath);
+  const endRead = perf.canonicalRead(filePath, stream, "parse");
+  let status = "partial";
   try {
-    for await (const line of lines) {
-      lineNumber += 1;
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      if (!sawOpeningBracket) {
-        if (trimmed !== "[") {
-          throw new Error(`Expected opening [ on line ${lineNumber}`);
+    for await (const bytes of stream) {
+      digest?.update(bytes);
+      const chunk = decoder.decode(bytes, { stream: true });
+      let start = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const ch = chunk[i];
+        if (ch === "\n") lineNumber++;
+        if (depth) {
+          if (quoted) {
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === '"') quoted = false;
+          } else if (ch === '"') quoted = true;
+          else if (ch === "{") depth++;
+          else if (ch === "}" && --depth === 0) {
+            const tail = chunk.slice(start, i + 1);
+            let row;
+            try {
+              row = JSON.parse(parts.length ? parts.join("") + tail : tail);
+            } catch (error) {
+              throw new Error(`Invalid JSON object starting on line ${objectLine}: ${error.message}`);
+            }
+            parts = [];
+            state = "separator";
+            count++;
+            yield { lineNumber: objectLine, row };
+          }
+          continue;
         }
-        sawOpeningBracket = true;
-        continue;
+        if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") continue;
+        if (state === "opening" && ch === "[") state = "first";
+        else if ((state === "first" || state === "separator") && ch === "]") state = "closed";
+        else if (state === "separator" && ch === ",") state = "object";
+        else if ((state === "first" || state === "object") && ch === "{") {
+          start = i;
+          objectLine = lineNumber;
+          depth = 1;
+        } else {
+          throw new Error(`Invalid JSON array framing on line ${lineNumber} (${state})`);
+        }
       }
-
-      if (trimmed === "]") {
-        sawClosingBracket = true;
-        continue;
-      }
-
-      if (sawClosingBracket || !trimmed.startsWith("{")) {
-        throw new Error(`Expected a JSON object or closing ] on line ${lineNumber}`);
-      }
-
-      const jsonText = trimmed.endsWith(",") ? trimmed.slice(0, -1) : trimmed;
-      let row;
-      try {
-        row = JSON.parse(jsonText);
-      } catch (error) {
-        throw new Error(`Invalid JSON object on line ${lineNumber}: ${error.message}`);
-      }
-
-      if (!row || Array.isArray(row) || typeof row !== "object") {
-        throw new Error(`Expected a JSON object on line ${lineNumber}`);
-      }
-
-      yield { lineNumber, row };
+      if (depth) parts.push(chunk.slice(start));
     }
-
-    if (!sawOpeningBracket) throw new Error("Missing opening [");
-    if (!sawClosingBracket) throw new Error("Missing closing ]");
+    decoder.decode(); // Reject a partial UTF-8 character at EOF.
+    if (state !== "closed" || depth) throw new Error(`Incomplete JSON array on line ${lineNumber}`);
+    if (expectedRows !== undefined && count !== expectedRows) {
+      throw new Error(`Feed row count differs: expected ${expectedRows}, read ${count}`);
+    }
+    status = "complete";
   } catch (error) {
-    stream.destroy();
+    status = "failed";
     throw error;
   } finally {
-    lines.close();
-    stream.destroy();
+    endRead?.(status, count);
   }
 }
 
@@ -195,7 +203,8 @@ function stringifyJsonLine(value) {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function writeStreamChunk(stream, chunk) {
+function writeStreamChunk(stream, chunk, digest) {
+  digest?.update(chunk);
   return new Promise((resolve, reject) => {
     function onError(error) {
       reject(error);
@@ -213,7 +222,7 @@ function writeStreamChunk(stream, chunk) {
   });
 }
 
-async function writeLargeJsonArrayFile(filePath, rows, mapRow = (row) => row) {
+async function writeLargeJsonArrayFile(filePath, rows, mapRow = (row) => row, digest) {
   await ensureDir(path.dirname(filePath));
 
   const tempPath = path.join(
@@ -221,26 +230,30 @@ async function writeLargeJsonArrayFile(filePath, rows, mapRow = (row) => row) {
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`
   );
   const stream = nodeFs.createWriteStream(tempPath, { encoding: "utf8" });
+  const endWrite = /^public-job-feed-latest\.(csv|json)$/.test(path.basename(filePath))
+    ? perf.begin("canonical.serialize", { File: filePath, RecordsConsumed: rows.length }) : null;
 
   try {
-    await writeStreamChunk(stream, "[\n");
+    await writeStreamChunk(stream, "[\n", digest);
 
     for (let index = 0; index < rows.length; index += 1) {
       if (index > 0) {
-        await writeStreamChunk(stream, ",\n");
+        await writeStreamChunk(stream, ",\n", digest);
       }
 
-      await writeStreamChunk(stream, stringifyJsonLine(mapRow(rows[index])));
+      await writeStreamChunk(stream, stringifyJsonLine(mapRow(rows[index])), digest);
     }
 
-    await writeStreamChunk(stream, "\n]\n");
+    await writeStreamChunk(stream, "\n]\n", digest);
 
     await new Promise((resolve, reject) => {
       stream.end(resolve);
       stream.once("error", reject);
     });
     await fs.rename(tempPath, filePath);
+    endWrite?.("complete", () => ({ BytesSerialized: stream.bytesWritten, RecordsEmitted: rows.length, TemporaryFilesRenamed: 1 }));
   } catch (error) {
+    endWrite?.("failed", () => ({ BytesWrittenBeforeFailure: stream.bytesWritten }));
     stream.destroy();
     await fs.rm(tempPath, { force: true });
     throw error;
@@ -251,8 +264,10 @@ module.exports = {
   ensureDir,
   fromRoot,
   getAvailableBytes,
+  getTestReportsDir,
   iterateLargeJsonArrayFile,
   iterateStrictLineJsonArrayFile,
+  readCanonicalFeedSummary,
   readJsonFile,
   readLargeJsonArrayFile,
   stringifyJsonLine,

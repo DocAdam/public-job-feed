@@ -4,8 +4,11 @@ const { parseCsvRecords, rowsToCsv } = require("../lib/csv");
 const { ensureDir, fromRoot, writeJsonFile } = require("../lib/files");
 const { categorizeTitle, titleCategories } = require("../lib/title-category");
 const { nullableNumber } = require("../lib/number");
+const { resolveDispositions } = require("../lib/package-snapshot-disposition");
+const { withLease } = require("../lib/job-history-access");
 
 const packageRoot = fromRoot("data", "jobs", "gsheet-package");
+const historyDatabase = fromRoot("data", "jobs", "history", "jobs-history.duckdb");
 const trendsRoot = fromRoot("data", "jobs", "trends");
 const latestTrendDir = path.join(trendsRoot, "latest");
 const publicSheetConfigPath = fromRoot("data", "config", "public-sheet.json");
@@ -100,10 +103,10 @@ function numberValue(value) {
   return nullableNumber(value);
 }
 
+const { readPackageTimestamp } = require("../lib/package-time");
+const snapshotDates = new Map();
 function parseTimestamp(value) {
-  const match = String(value || "").match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/);
-  if (!match) return null;
-  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5])));
+  return snapshotDates.get(String(value || "")) || null;
 }
 
 function pad2(value) {
@@ -296,30 +299,43 @@ function displayRowCompany(row, companyNormalization) {
   return displayCompany(row.Company, companyNormalization);
 }
 
-async function loadSnapshots() {
-  const entries = await fs.readdir(packageRoot, { withFileTypes: true });
-  const snapshots = [];
+async function loadSnapshots(root = packageRoot, { database = historyDatabase, lease, at } = {}) {
+  return withLease(database, async () => {
+    snapshotDates.clear();
+    const entries = await fs.readdir(root, { withFileTypes: true });
+    const packageIds = entries
+      .filter((entry) => entry.isDirectory() && packageTimestampPattern.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+    const dispositions = await resolveDispositions(root, packageIds, { at });
+    const snapshots = [];
 
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !packageTimestampPattern.test(entry.name)) continue;
-    const packageDir = path.join(packageRoot, entry.name);
-    const jobCsvPath = path.join(packageDir, jobCsvName);
-    if (!(await fileExists(jobCsvPath))) continue;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !packageTimestampPattern.test(entry.name)) continue;
+      if (dispositions.records.has(entry.name)) continue;
+      const packageDir = path.join(root, entry.name);
+      const jobCsvPath = path.join(packageDir, jobCsvName);
+      if (!(await fileExists(jobCsvPath))) continue;
 
-    const companyCoveragePath = path.join(packageDir, companyCoverageCsvName);
-    const rows = await readCsvRows(jobCsvPath);
-    snapshots.push({
-      id: entry.name,
-      date: parseTimestamp(entry.name),
-      packageDir,
-      jobCsvPath,
-      companyCoveragePath: (await fileExists(companyCoveragePath)) ? companyCoveragePath : "",
-      rows,
-      keyedRows: new Map(rows.map((row) => [normalizeJobKey(row), row])),
-    });
-  }
+      const companyCoveragePath = path.join(packageDir, companyCoverageCsvName);
+      const rows = await readCsvRows(jobCsvPath);
+      snapshotDates.set(entry.name, await readPackageTimestamp(packageDir));
+      snapshots.push({
+        id: entry.name,
+        date: parseTimestamp(entry.name),
+        packageDir,
+        jobCsvPath,
+        companyCoveragePath: (await fileExists(companyCoveragePath)) ? companyCoveragePath : "",
+        rows,
+        keyedRows: new Map(rows.map((row) => [normalizeJobKey(row), row])),
+      });
+    }
 
-  return snapshots.sort((left, right) => left.id.localeCompare(right.id));
+    return {
+      snapshots: snapshots.sort((left, right) => left.date - right.date || left.id.localeCompare(right.id)),
+      skippedPackages: dispositions.skipped,
+    };
+  }, { lease });
 }
 
 function buildHistory(snapshots) {
@@ -761,7 +777,7 @@ function buildRollingMetrics(snapshots, history, current, days, companyNormaliza
   };
 }
 
-function buildTrendRange(snapshots, options) {
+function buildTrendRange(snapshots, options, skippedPackages = []) {
   const current = snapshots[snapshots.length - 1];
   const previous = snapshots[snapshots.length - 2];
   let mode = options.rangeMode;
@@ -817,6 +833,7 @@ function buildTrendRange(snapshots, options) {
     snapshots: included,
     snapshotIds: included.map((snapshot) => snapshot.id),
     excludedSnapshotIds: snapshots.filter((snapshot) => !includedIds.has(snapshot.id)).map((snapshot) => snapshot.id),
+    skippedPackages,
     endSnapshot,
     previousSnapshot,
   };
@@ -862,6 +879,9 @@ function reportRangeSection(weeklyContext) {
     `- Start: ${formatDateTimeDisplay(range.startIso)}`,
     `- End: ${formatDateTimeDisplay(range.endIso)}`,
     `- Snapshots included (${range.snapshotIds.length}): ${range.snapshotIds.map(formatSnapshotLabel).join(", ")}`,
+    ...(range.skippedPackages.length
+      ? range.skippedPackages.map((item) => `- Package disposition: ${item.packageId} skipped for ${item.consumers.join(" and ")}: ${item.reason}`)
+      : []),
     ...(range.note ? [`- ${range.note}`] : []),
     "",
   ];
@@ -1499,12 +1519,13 @@ function displayCsvRows(rows) {
   ));
 }
 
-async function writeOutputs(outputDir, outputs) {
-  await ensureDir(outputDir);
-  await fs.writeFile(path.join(outputDir, "weekly-trend-summary.md"), outputs.weeklyMarkdown, "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-trend-summary.csv"), rowsToCsv(summaryColumns, displayCsvRows([outputs.summaryRow])), "utf8");
-  await fs.writeFile(path.join(outputDir, "new-jobs.csv"), rowsToCsv(jobColumns, displayCsvRows(outputs.newJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "removed-jobs.csv"), rowsToCsv([
+async function writeOutputs(outputDir, outputs, io) {
+  const {beginTree, writeFile, writeManifest} = io;
+  await beginTree(outputDir);
+  await writeFile(path.join(outputDir, "weekly-trend-summary.md"), outputs.weeklyMarkdown, "utf8");
+  await writeFile(path.join(outputDir, "weekly-trend-summary.csv"), rowsToCsv(summaryColumns, displayCsvRows([outputs.summaryRow])), "utf8");
+  await writeFile(path.join(outputDir, "new-jobs.csv"), rowsToCsv(jobColumns, displayCsvRows(outputs.newJobsRows)), "utf8");
+  await writeFile(path.join(outputDir, "removed-jobs.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1514,7 +1535,7 @@ async function writeOutputs(outputDir, outputs) {
     "Last Seen",
     "Possible Reason",
   ], displayCsvRows(outputs.removedJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "continuing-jobs.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "continuing-jobs.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1527,7 +1548,7 @@ async function writeOutputs(outputDir, outputs) {
     "Age (Days)",
     "Source",
   ], displayCsvRows(outputs.continuingJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-new-jobs.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-new-jobs.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1540,7 +1561,7 @@ async function writeOutputs(outputDir, outputs) {
     "Age (Days)",
     "Source",
   ], displayCsvRows(outputs.weeklyNewJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-dropped-jobs.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-dropped-jobs.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1551,7 +1572,7 @@ async function writeOutputs(outputDir, outputs) {
     "Previous Fit Tier",
     "Possible Reason",
   ], displayCsvRows(outputs.weeklyDroppedJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-persistent-jobs.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-persistent-jobs.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1564,14 +1585,14 @@ async function writeOutputs(outputDir, outputs) {
     "Age Days",
     "Source",
   ], displayCsvRows(outputs.weeklyPersistentJobsRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-new-companies.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-new-companies.csv"), rowsToCsv([
     "Company",
     "First Seen",
     "Current Jobs",
     "Top Current Title",
     "Top Current URL",
   ], displayCsvRows(outputs.weeklyNewCompanyRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-company-movement.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-company-movement.csv"), rowsToCsv([
     "Company",
     "Start Jobs",
     "Current Jobs",
@@ -1581,7 +1602,7 @@ async function writeOutputs(outputDir, outputs) {
     "Top Current Title",
     "Top Current URL",
   ], displayCsvRows(outputs.weeklyCompanyMovementRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-title-category-movement.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "weekly-title-category-movement.csv"), rowsToCsv([
     "Category",
     "Start Count",
     "Current Count",
@@ -1589,7 +1610,7 @@ async function writeOutputs(outputDir, outputs) {
     "Weekly First-Seen Jobs",
     "Weekly Dropped Jobs",
   ], displayCsvRows(outputs.weeklyTitleCategoryRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "market-history.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "market-history.csv"), rowsToCsv([
     "Snapshot",
     "Snapshot Date",
     "Jobs",
@@ -1600,7 +1621,7 @@ async function writeOutputs(outputDir, outputs) {
     "B Tier Count",
     "C Tier Count",
   ], displayCsvRows(outputs.marketHistoryRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "job-lifecycle.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "job-lifecycle.csv"), rowsToCsv([
     "Title",
     "Company",
     "Location",
@@ -1614,7 +1635,7 @@ async function writeOutputs(outputDir, outputs) {
     "Posted Date",
     "Source",
   ], displayCsvRows(outputs.jobLifecycleRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "company-trends.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "company-trends.csv"), rowsToCsv([
     "Company",
     "Current Jobs",
     "Previous Jobs",
@@ -1625,7 +1646,7 @@ async function writeOutputs(outputDir, outputs) {
     "Top Current Title",
     "Top Current URL",
   ], displayCsvRows(outputs.companyRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "title-trends.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "title-trends.csv"), rowsToCsv([
     "Normalized Title",
     "Current Count",
     "Previous Count",
@@ -1633,32 +1654,32 @@ async function writeOutputs(outputDir, outputs) {
     "Example Company",
     "Example URL",
   ], displayCsvRows(outputs.titleRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "title-category-summary.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "title-category-summary.csv"), rowsToCsv([
     "Category",
     "Current Count",
     "Previous Count",
     "Net Change",
   ], displayCsvRows(outputs.titleCategoryRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "new-companies.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "new-companies.csv"), rowsToCsv([
     "Company",
     "Current Jobs",
     "Top Title",
     "Top URL",
   ], displayCsvRows(outputs.newCompanyRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "company-movers.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "company-movers.csv"), rowsToCsv([
     "Company",
     "Previous Jobs",
     "Current Jobs",
     "Net Change",
   ], displayCsvRows(outputs.companyMoverRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "repeat-hiring-companies.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "repeat-hiring-companies.csv"), rowsToCsv([
     "Company",
     "SnapshotsPresent",
     "CurrentJobs",
     "BestCurrentScore",
   ], displayCsvRows(outputs.repeatHiringCompanyRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "freshness-trends.csv"), rowsToCsv(["Metric", "Value"], displayCsvRows(outputs.freshnessRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "outliers.csv"), rowsToCsv([
+  await writeFile(path.join(outputDir, "freshness-trends.csv"), rowsToCsv(["Metric", "Value"], displayCsvRows(outputs.freshnessRows)), "utf8");
+  await writeFile(path.join(outputDir, "outliers.csv"), rowsToCsv([
     "Outlier Type",
     "Title",
     "Company",
@@ -1670,10 +1691,10 @@ async function writeOutputs(outputDir, outputs) {
     "Snapshot Count",
     "Why Interesting",
   ], displayCsvRows(outputs.outlierRows)), "utf8");
-  await fs.writeFile(path.join(outputDir, "editor-insights.md"), buildEditorInsightsMarkdown(outputs.editorInsightRows), "utf8");
-  await fs.writeFile(path.join(outputDir, "substack-notes.md"), outputs.substackNotes, "utf8");
-  await fs.writeFile(path.join(outputDir, "weekly-substack-report.md"), outputs.weeklySubstackReport, "utf8");
-  await writeJsonFile(path.join(outputDir, "trend-manifest.json"), outputs.manifest);
+  await writeFile(path.join(outputDir, "editor-insights.md"), buildEditorInsightsMarkdown(outputs.editorInsightRows), "utf8");
+  await writeFile(path.join(outputDir, "substack-notes.md"), outputs.substackNotes, "utf8");
+  await writeFile(path.join(outputDir, "weekly-substack-report.md"), outputs.weeklySubstackReport, "utf8");
+  await writeManifest(path.join(outputDir, "trend-manifest.json"), outputs.manifest);
 }
 
 function buildManifest({ generatedAt, current, previous, snapshots, outputs, publicSheet }) {
@@ -1703,6 +1724,7 @@ function buildManifest({ generatedAt, current, previous, snapshots, outputs, pub
     TrendSnapshotsIncludedDisplay: outputs.weeklyContext.trendRange.snapshotIds.map(formatSnapshotLabel),
     TrendSnapshotsExcluded: outputs.weeklyContext.trendRange.excludedSnapshotIds,
     TrendSnapshotsExcludedDisplay: outputs.weeklyContext.trendRange.excludedSnapshotIds.map(formatSnapshotLabel),
+    SkippedPackageDispositions: outputs.weeklyContext.trendRange.skippedPackages,
     TrendWindowNote: outputs.weeklyContext.trendRange.note,
     Inputs: {
       CurrentGoodDocumentationJobsCsv: current.jobCsvPath,
@@ -1762,16 +1784,21 @@ function buildManifest({ generatedAt, current, previous, snapshots, outputs, pub
   };
 }
 
-async function main() {
+async function main(writer) {
+  if (!writer) require("../lib/cooperative-operation").assertOperationUse(fromRoot());
   const cliOptions = parseCliOptions(process.argv.slice(2));
   const publicSheet = await loadPublicSheetConfig();
   const companyNormalization = await loadCompanyNormalization();
-  const snapshots = await loadSnapshots();
+  const discovery = writer ? await writer.discover(loadSnapshots) : await loadSnapshots();
+  // Each physical root has its own discovery pass. Keep both recorded dates
+  // available to the same display and range functions used by the ordinary CLI.
+  if (writer) for (const snapshot of discovery.snapshots) snapshotDates.set(snapshot.id, snapshot.date);
+  const snapshots = discovery.snapshots;
   if (snapshots.length < 2) {
     throw new Error("At least two timestamped Google Sheets package snapshots are required.");
   }
 
-  const trendRange = buildTrendRange(snapshots, cliOptions);
+  const trendRange = buildTrendRange(snapshots, cliOptions, discovery.skippedPackages);
   const current = trendRange.endSnapshot;
   const previous = trendRange.previousSnapshot;
   const historySnapshots = snapshots.filter((snapshot) => snapshot.date.getTime() <= current.date.getTime());
@@ -1882,13 +1909,15 @@ async function main() {
   outputs.manifest = buildManifest({ generatedAt, current, previous, snapshots, outputs, publicSheet });
 
   const timestampedOutputDir = path.join(trendsRoot, current.id);
-  await writeOutputs(timestampedOutputDir, outputs);
-  await writeOutputs(latestTrendDir, outputs);
+  const io = writer || {beginTree: ensureDir, writeFile: fs.writeFile, writeManifest: writeJsonFile};
+  await writeOutputs(timestampedOutputDir, outputs, io);
+  await writeOutputs(latestTrendDir, outputs, io);
 
   console.log("Job trend report complete.");
   console.log(`Current snapshot: ${current.id}`);
   console.log(`Previous snapshot: ${previous.id}`);
   console.log(`Snapshots counted: ${snapshots.length}`);
+  console.log(`Package dispositions: ${discovery.skippedPackages.map((item) => item.packageId).join(", ") || "none"}`);
   console.log(`Current jobs: ${current.rows.length}`);
   console.log(`Trend range mode: ${trendRange.mode}`);
   console.log(`Trend range label: ${trendRange.label}`);
@@ -1904,7 +1933,19 @@ async function main() {
   console.log(`Latest trend folder: ${latestTrendDir}`);
 }
 
-main().catch((error) => {
+async function runCli() {
+  const marker = fromRoot("data/jobs/.cooperative-refresh-pilot.json");
+  if (process.env.PJF_R1BC_TREND === "1" || process.env.PJF_TREND_INVOCATION ||
+      require("node:fs").lstatSync(marker, {throwIfNoEntry:false})) {
+    const writer = await require("../lib/fixture-trend-writer").register();
+    await main(writer);
+    await writer.finish();
+  } else await main();
+}
+
+if (require.main === module) runCli().catch((error) => {
   console.error(error);
   process.exitCode = 1;
-});
+}).finally(() => { if (process.env.PJF_TREND_INVOCATION && process.connected) process.disconnect(); });
+
+module.exports = { loadSnapshots };

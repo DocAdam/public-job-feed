@@ -6,7 +6,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const Database = require("better-sqlite3");
 const { selectDedupedRows } = require("../adapters/exports/export-dedupe");
-const { fromRoot, readJsonFile } = require("../lib/files");
+const { fromRoot, readJsonFile, readLargeJsonArrayFile, iterateStrictLineJsonArrayFile } = require("../lib/files");
 
 function digest(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
@@ -35,6 +35,36 @@ function runDryRun(inputPath, stagingRoot) {
   );
 }
 
+async function testFraming(directory) {
+  const file = path.join(directory, "array.json");
+  const rows = [{ nested: [{ text: 'a "}\\\n[' + "é".repeat(100000) }] }, {}];
+  const readers = [
+    (options) => readLargeJsonArrayFile(file, options),
+    async (options) => {
+      const result = [];
+      for await (const { row } of iterateStrictLineJsonArrayFile(file, options)) result.push(row);
+      return result;
+    },
+  ];
+  for (const read of readers) {
+    for (const text of [JSON.stringify(rows), JSON.stringify(rows, null, 2),
+      "\uFEFF[\r\n" + rows.map(row => JSON.stringify(row)).join(",\r\n") + "\r\n]\r\n"]) {
+      await fs.writeFile(file, text);
+      assert.deepEqual(await read({ expectedRows: 2 }), rows);
+      await assert.rejects(read({ expectedRows: 3 }), /row count/);
+    }
+    for (const text of ["[]", "[\n\n]\n"]) {
+      await fs.writeFile(file, text);
+      assert.deepEqual(await read({ expectedRows: 0 }), []);
+    }
+    for (const text of ["", "{}", "[", "[{}", "[{} {}", "[{},]", "[,{}]", "[{}]{}", "[{}]]",
+      "[[]]", "[null]", '[{"value":}]', '[{"value":"partial', "[{}\u00a0]", Buffer.from([91,123,34,255,34,58,49,125,93])]) {
+      await fs.writeFile(file, text);
+      await assert.rejects(read());
+    }
+  }
+}
+
 async function main() {
   const validFixture = fromRoot("test", "streaming-public-feed.json");
   const invalidFixture = fromRoot("test", "streaming-invalid-public-feed.json");
@@ -43,6 +73,7 @@ async function main() {
   const parentPath = await fs.mkdtemp(path.join(os.tmpdir(), "public-job-feed-streaming-test-"));
 
   try {
+    await testFraming(parentPath);
     const validStaging = path.join(parentPath, "valid");
     const validRun = runDryRun(validFixture, validStaging);
     assert.equal(validRun.status, 0, validRun.stderr);
@@ -77,6 +108,33 @@ async function main() {
     assert.ok(manifest.FinalRssBytes > 0);
     assert.ok(manifest.MaxRssBytes >= manifest.FinalRssBytes);
     assert.ok(manifest.StagingBytesAtCompletion > 0);
+
+    const identityStaging = path.join(parentPath, "posting-identity");
+    const identityInput = path.join(parentPath, "posting-identity.json");
+    const { groups } = require("./fixtures/greenhouse-query-posting-identity.json");
+    const identityRows = groups.flatMap(({ CatalogSlug, canonicalPath, postings }) => postings.map(posting => ({
+      ...fixtureRows[0], ...posting, ATS: "greenhouse", CatalogSlug, CompanyKey: CatalogSlug,
+      CanonicalURLKey: canonicalPath, DuplicateGroupKey: canonicalPath,
+    })));
+    const workday = require("./fixtures/workday-requisition-identity.json");
+    const workdayRows = workday.postings.map(posting => ({
+      ...fixtureRows[0], ...workday.common, ...posting, CanonicalURLKey: posting.URL, DuplicateGroupKey: "same-title",
+    }));
+    const observations = [...identityRows, ...workdayRows, { ...workdayRows[0], RawJobId: 0, WriterFitScore: 0 }];
+    await fs.writeFile(identityInput, `[\n${observations.map(posting => JSON.stringify(posting)).join(",\n")}\n]\n`);
+    const identityRun = runDryRun(identityInput, identityStaging);
+    assert.equal(identityRun.status, 0, identityRun.stderr);
+    const identityDb = new Database(path.join(await getOnlyDirectory(identityStaging), "run-store.sqlite"), { readonly: true });
+    try {
+      const selected = identityDb.prepare("SELECT row_json FROM selected_rows WHERE slice_name='deduped-top' ORDER BY membership_sequence").all()
+        .map(result => JSON.parse(result.row_json));
+      // The top slice applies presentation sorting after selection.
+      const expectedOrder = [workdayRows[0], ...identityRows, workdayRows[1]].map(r => r.URL);
+      assert.deepEqual(selected.map(r => r.URL), expectedOrder);
+      const daily = new Map(selectDedupedRows(observations, "deduped-top").rows.map(r => [r.URL, r]));
+      assert.deepEqual(selected, expectedOrder.map(url => daily.get(url)));
+      assert.deepEqual(selected.filter(r => r.ATS === "workday").map(r => r.DedupeGroupSize), [2, 1]);
+    } finally { identityDb.close(); }
 
     const invalidStaging = path.join(parentPath, "invalid");
     const invalidRun = runDryRun(invalidFixture, invalidStaging);

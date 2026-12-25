@@ -107,13 +107,13 @@ async function writeCsv(filePath, headers, rows) {
 }
 
 async function main() {
+  require('../lib/catalog-cooperative-pilot').assertCatalogWrite();
   if (!(await fileExists(normalizedJsonPath))) {
     console.log("Normalized catalog file is missing.");
     console.log(`Expected: ${normalizedJsonPath}`);
     console.log("Run this first:");
     console.log("  npm run catalogs:normalize");
-    process.exitCode = 1;
-    return;
+    throw new Error("Normalized catalog file is missing.");
   }
 
   await ensureDir(analysisDir);
@@ -152,7 +152,8 @@ async function main() {
   console.log(`  Output folder: ${analysisDir}`);
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+module.exports = { main };

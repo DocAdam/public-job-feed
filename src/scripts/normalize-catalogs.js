@@ -63,6 +63,7 @@ async function normalizeFile(filename, fetchedAt) {
 }
 
 async function main() {
+  require('../lib/catalog-cooperative-pilot').assertCatalogWrite();
   await ensureDir(rawDir);
   await ensureDir(normalizedDir);
 
@@ -84,7 +85,8 @@ async function main() {
   console.log(`  Total rows: ${rows.length}`);
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+module.exports = { main };

@@ -32,7 +32,7 @@
 4. Review the completed draft in:
 
    ```text
-   /Users/adampugh/GitHub/writing-projects/substack-top-5-jobs-YYYY-MM-DD.md
+   $HOME/GitHub/writing-projects/substack-top-5-jobs-YYYY-MM-DD.md
    ```
 
 Nothing in this workflow publishes to Substack automatically. The final step is
@@ -47,7 +47,7 @@ Use:
 - data/jobs/trends/latest/weekly-new-jobs.csv as the initial candidate pool.
 - data/jobs/gsheet-package/latest/01_good_documentation_jobs.csv to confirm each candidate is still in the current cleaned feed.
 - data/jobs/trends/latest/weekly-substack-report.md for the weekly feed count and factual market context.
-- /Users/adampugh/GitHub/writing-projects/substack-top-5-jobs-2026-07-20.md only as a previous-format reference. Do not carry its job facts into the new post.
+- $HOME/GitHub/writing-projects/substack-top-5-jobs-2026-07-20.md only as a previous-format reference. Do not carry its job facts into the new post.
 - The adam-substack-voice skill with the job-roundup profile.
 
 Research the official application pages. Choose exactly five live roles with meaningful documentation, developer education, content design, knowledge management, or closely related ownership. Prefer direct employer postings and exclude obvious scoring false positives, duplicate/location variants, stale listings, and aggregator copies when a direct employer posting is unavailable.
@@ -56,7 +56,7 @@ For every selected job, verify the exact title, company, location or remote rest
 
 Draft a clear title, a two-sentence Substack subheading, five parallel job sections, one short comparison paragraph, and a source note. Give each job one compact prose paragraph after its metadata. Do not invent my experience, reaction, application history, interview history, or judgment. Mark any place where one sentence from me would materially improve the post with [ADAM NOTE].
 
-Save the finished draft as /Users/adampugh/GitHub/writing-projects/substack-top-5-jobs-YYYY-MM-DD.md using today's date. Run the job-roundup voice review and make the smallest useful revisions before handing it back to me.
+Save the finished draft as $HOME/GitHub/writing-projects/substack-top-5-jobs-YYYY-MM-DD.md using today's date. Run the job-roundup voice review and make the smallest useful revisions before handing it back to me.
 ```
 
 ## What “Top 5” Means

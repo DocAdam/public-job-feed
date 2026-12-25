@@ -1,10 +1,17 @@
 const { selectDedupedRows } = require("./dedupe-select");
 const { normalizeTitle } = require("./job-titles");
+const { resolveCompanyDisplayName } = require("./company-display-name");
+const { readConditionalWorkPolicy } = require("./work-arrangement");
 
 const schemaVersion = 1;
 
-function normalizeVariant(value) {
-  return normalizeTitle(value)
+function normalizeAvailableTitle(value) {
+  try { return normalizeTitle(value); }
+  catch { return ""; }
+}
+
+function normalizeVariant(normalizedTitle) {
+  return normalizedTitle
     .split(" ")
     .map((token) => {
       if (token === "sr") return "senior";
@@ -14,27 +21,39 @@ function normalizeVariant(value) {
     .join(" ");
 }
 
-function matchPersonalTitle(title, records = []) {
-  const normalizedTitle = normalizeTitle(title);
-  const variantTitle = normalizeVariant(title);
+function prepareTitleRecords(records) {
+  return (Array.isArray(records) ? records : [])
+    .filter((record) => record && typeof record === "object")
+    .map((record) => {
+      const original = { Title: record.Title, Category: record.Category };
+      const title = normalizeAvailableTitle(original.Title);
+      return { original, title, variant: normalizeVariant(title) };
+    });
+}
+
+function matchPreparedTitle(title, records) {
+  const normalizedTitle = normalizeAvailableTitle(title);
   if (!normalizedTitle) return null;
+  const variantTitle = normalizeVariant(normalizedTitle);
 
-  const exact = records.find((record) => normalizeTitle(record.Title) === normalizedTitle);
-  if (exact) return matchFor(exact, "exact", "exact normalized title match");
+  const exact = records.find((record) => record.title === normalizedTitle);
+  if (exact) return matchFor(exact.original, "exact", "exact normalized title match");
 
-  const variant = records.find((record) => normalizeVariant(record.Title) === variantTitle);
-  if (variant) return matchFor(variant, "variant", "Sr/Senior or Tech/Technical title variant match");
+  const variant = records.find((record) => record.variant === variantTitle);
+  if (variant) return matchFor(variant.original, "variant", "Sr/Senior or Tech/Technical title variant match");
 
   const contained = records
-    .filter((record) => {
-      const watchTitle = normalizeVariant(record.Title);
-      return containsPhrase(variantTitle, watchTitle) && !isContainedTitleCollision(variantTitle, watchTitle);
-    })
-    .sort((left, right) => normalizeVariant(right.Title).length - normalizeVariant(left.Title).length)[0];
+    .filter((record) => containsPhrase(variantTitle, record.variant) &&
+      !isContainedTitleCollision(variantTitle, record.variant))
+    .sort((left, right) => right.variant.length - left.variant.length)[0];
 
   return contained
-    ? matchFor(contained, "contains", "watchlist title phrase contained in posting title")
+    ? matchFor(contained.original, "contains", "watchlist title phrase contained in posting title")
     : null;
+}
+
+function matchPersonalTitle(title, records = []) {
+  return matchPreparedTitle(title, prepareTitleRecords(records));
 }
 
 function selectJobFinderConsumerRows(rows = [], titleRecords = []) {
@@ -45,23 +64,45 @@ function selectJobFinderConsumerRows(rows = [], titleRecords = []) {
 
 function createJobFinderConsumerSelector(titleRecords = []) {
   const matched = [];
+  const preparedTitles = prepareTitleRecords(titleRecords);
   let scannedRows = 0;
   let titleMatchCount = 0;
   let excludedWorkArrangementCount = 0;
 
   function add(row) {
     scannedRows += 1;
-    const titleMatch = matchPersonalTitle(row.Title, titleRecords);
+    const titleMatch = matchPreparedTitle(row.Title, preparedTitles);
     if (!titleMatch) return;
     titleMatchCount += 1;
 
-    if (!["Remote", "Unknown"].includes(String(row.RemoteStatus || ""))) {
+    const policy = readConditionalWorkPolicy(row);
+    const description = typeof row.Description === "string" ? row.Description : "";
+    const officePolicy = ["conditional", "conflicting", "incomplete"].includes(policy?.status) &&
+      Array.isArray(policy.officeRequirements) && policy.officeRequirements.some(item =>
+        typeof item?.sourceText === "string" && item.sourceText && description.includes(item.sourceText));
+    const conditionalReview = officePolicy &&
+      policy.remoteOptions.some(item => ["outside_office_area", "alternative_geography"].includes(item?.relation) &&
+        typeof item.sourceText === "string" && item.sourceText && description.includes(item.sourceText));
+    const restrictedReview = ["restricted", "conflicting"].includes(policy?.status) && Array.isArray(policy.geographicRestrictions) &&
+      policy.geographicRestrictions.some(item => typeof item?.sourceText === "string" &&
+        item.sourceText && description.includes(item.sourceText));
+    if (!["Remote", "Unknown"].includes(String(row.RemoteStatus || "")) && !conditionalReview) {
       excludedWorkArrangementCount += 1;
       return;
     }
 
     matched.push({
       ...row,
+      ...(officePolicy ? {
+        // Candidate eligibility is separate from the saved flat arrangement.
+        USRemoteEligible: "unknown",
+        LocationReviewReason: [row.LocationReviewReason,
+          policy.status === "conflicting" ? "Conflicting conditional work arrangement; candidate eligibility requires review"
+            : conditionalReview ? "Conditional remote option; candidate eligibility requires review"
+              : "Conditional office attendance; remote eligibility requires review"].filter(Boolean).join("; "),
+      } : {}),
+      ...(restrictedReview ? { USRemoteEligible: "unknown", LocationReviewReason: [row.LocationReviewReason,
+        "Employer states remote geographic restrictions; candidate eligibility requires review"].filter(Boolean).join("; ") } : {}),
       ConsumerTitleMatchType: titleMatch.matchType,
       ConsumerTitleMatchCategory: titleMatch.category,
       ConsumerMatchedTitle: titleMatch.label,
@@ -92,7 +133,7 @@ function toConsumerJob(row) {
     sourceId: `public-job-feed:${clean(row.ATS)}:${clean(row.CatalogSlug || row.CompanyKey)}`.toLowerCase(),
     source: "Public Job Feed",
     ats: clean(row.ATS).toLowerCase(),
-    company: clean(row.Company),
+    company: resolveCompanyDisplayName(row),
     title: clean(row.Title),
     location: clean(row.Location),
     description: clean(row.Description),

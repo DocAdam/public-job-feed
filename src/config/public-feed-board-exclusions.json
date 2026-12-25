@@ -1,0 +1,8 @@
+{
+  "ExcludedBoards": [
+    {
+      "BoardKey": "lever|jobgether",
+      "Reason": "Jobgether is not a direct employer job board."
+    }
+  ]
+}

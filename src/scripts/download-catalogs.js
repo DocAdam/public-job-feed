@@ -12,18 +12,28 @@ function parseBoolean(value, fallback = false) {
   return String(value).toLowerCase() !== "false";
 }
 
-async function main() {
-  console.log("Safely refreshing ATS catalog sources in parallel...");
-  const manifest = await refreshCatalogSources({
-    sources: catalogSources,
-    rawDir: fromRoot("data", "catalogs", "raw"),
-    manifestPath: fromRoot("data", "catalogs", "catalog-manifest.json"),
-    fetchImpl: fetch,
+function cliOptions() {
+  return {
     timeoutMs: Number(getArgValue("--timeout-ms", "30000")) || 30000,
     maximumDropRatio: Number(getArgValue("--maximum-drop-ratio", "0.20")),
     allowLargeDrop: parseBoolean(getArgValue("--allow-large-drop", "false")),
     force: parseBoolean(getArgValue("--force", "false")),
     strict: parseBoolean(getArgValue("--strict", "false")),
+  };
+}
+
+async function main(options = cliOptions()) {
+  require('../lib/catalog-cooperative-pilot').assertCatalogWrite();
+  console.log("Safely refreshing ATS catalog sources in parallel...");
+  const manifest = await refreshCatalogSources({
+    sources: catalogSources,
+    rawDir: fromRoot("data", "catalogs", "raw"),
+    manifestPath: fromRoot("data", "catalogs", "catalog-manifest.json"),
+    timeoutMs: options.timeoutMs,
+    maximumDropRatio: options.maximumDropRatio,
+    allowLargeDrop: options.allowLargeDrop,
+    force: options.force,
+    strict: options.strict,
   });
 
   for (const source of manifest.Sources) {

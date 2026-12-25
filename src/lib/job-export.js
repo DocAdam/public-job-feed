@@ -1,9 +1,12 @@
+const perf = require("./run-performance");
+const { EMPLOYMENT_FIELDS, ensureEmploymentType, validateEmploymentType } = require("./employment-type");
 const { addExportValidationFields, getQualitySummaryRows } = require("./export-validation");
 const { addDedupeFields, getDuplicateSummary } = require("./job-dedupe");
-const { normalizeTitle } = require("./job-titles");
+const { normalizeTitle, cleanDisplayTitle } = require("./job-titles");
 const { matchTitle } = require("./title-match");
 const { bucketPriority, getTitleReview } = require("./title-review");
 const { addWriterFitFields, getWriterFitSummaryRows } = require("./writer-fit-score");
+const { resolveCompanyDisplayName } = require("./company-display-name");
 
 const jobHeaders = [
   "Source",
@@ -73,6 +76,7 @@ const jobHeaders = [
   "RawJobURL",
   "RawLocation",
   "RawDepartment",
+  ...EMPLOYMENT_FIELDS,
 ];
 
 const summaryHeaders = [
@@ -120,6 +124,7 @@ const summaryHeaders = [
   "WriterFitGuardrailAppliedCount",
   "WriterFitPenaltyAppliedCount",
   "DemotedHighScoreCount",
+  "BoardsPartial",
 ];
 
 const titleDiagnosticsHeaders = [
@@ -227,6 +232,7 @@ const publicFeedHeaders = [
   "Department",
   "DatePosted",
   "URL",
+  "ApplyURL",
   "Description",
   "CatalogSlug",
   "BoardURL",
@@ -236,7 +242,12 @@ const publicFeedHeaders = [
   "RawJobURL",
   "RawLocation",
   "RawDepartment",
+  ...EMPLOYMENT_FIELDS,
+  "LocationCountrySignal",
+  "LocationMetadata",
 ];
+
+const mergedPublicFeedHeaders = ["SourceBatch", "SourceATSCount", "CrossATSDuplicate", "CrossATSDuplicateATSList", ...publicFeedHeaders];
 
 const remoteSummaryHeaders = [
   "RemoteStatus",
@@ -302,6 +313,7 @@ function formatCsvValue(row, column) {
     return row[column] ? "TRUE" : "FALSE";
   }
 
+  if (["EmploymentTerms", "EmploymentTypeEvidence"].includes(column) && Array.isArray(row[column])) return JSON.stringify(row[column]);
   return row[column];
 }
 
@@ -547,6 +559,7 @@ function createSummary(fetchLogRows, jobRows, titleDiagnosticsRows, unmatchedTit
     BoardsAttempted: fetchLogRows.length,
     BoardsSucceeded: fetchLogRows.filter((row) => row.Status === "success").length,
     BoardsFailed: fetchLogRows.filter((row) => row.Status === "failed").length,
+    BoardsPartial: fetchLogRows.filter((row) => row.Status === "failed" && (row.Diagnostic?.error_class === "incomplete_collection" || row.Diagnostic?.pagination?.pages_attempted > 1)).length,
     BoardsEmpty: fetchLogRows.filter((row) => row.Status === "empty").length,
     JobsFetched: jobRows.length,
     JobsWithTitleMatch: jobRows.filter((row) => row.TitleMatchType !== "none").length,
@@ -595,7 +608,43 @@ function createSummary(fetchLogRows, jobRows, titleDiagnosticsRows, unmatchedTit
 
 function buildJobExportArtifacts(rawJobRows, fetchLogRows, titleRecords, generatedAt, options = {}) {
   const includePublicFeedRows = options.includePublicFeedRows !== false;
-  const jobRows = addWriterFitFields(addExportValidationFields(addDedupeFields(rawJobRows)));
+  const volume = { RecordsConsumed: rawJobRows.length };
+  const employmentRows = perf.measure("jobs.normalizeEmployment", () => rawJobRows.map(row => {
+    const shapeErrors = validateEmploymentType(row, { checkConsistency: false });
+    if (shapeErrors.length) throw new Error(`Employment contract: ${shapeErrors.join("; ")}`);
+    const normalized = { ...row, ...ensureEmploymentType(row) };
+    const errors = validateEmploymentType(normalized);
+    if (errors.length) throw new Error(`Employment contract: ${errors.join("; ")}`);
+    return normalized;
+  }), volume, rows => ({ RecordsNormalized: rows.length }));
+  const dedupeRows = perf.measure("jobs.identity", () => addDedupeFields(employmentRows), volume, rows => ({ RecordsAnnotated: rows.length }));
+  // Older records can use the original display string as a dedupe fallback.
+  for (const row of dedupeRows) {
+    row.Company = resolveCompanyDisplayName(row);
+    if (options.cleanDisplayTitles && typeof row.Title === "string") {
+      // HTML listing adapters already decode title entities. Saved rows do not
+      // record whether a TalentBrew title came from HTML or JSON-LD.
+      const fromHtml = ["icims", "talentbrew"].includes(String(row.ATS || "").toLowerCase());
+      const title = cleanDisplayTitle(row.Title, { decodeEntities: !fromHtml });
+      if (title !== row.Title) {
+        row.Title = title;
+        const match = matchTitle(title, titleRecords);
+        const review = getTitleReview(title, match);
+        const fields = {
+          TitleMatchType: match.TitleMatchType, TitleMatchCategory: match.TitleMatchCategory,
+          MatchedWatchlistTitle: match.MatchedWatchlistTitle, TitleMatchScore: match.TitleMatchScore,
+          TitleConfidence: match.TitleConfidence, ...review,
+        };
+        for (const [field, value] of Object.entries(fields)) {
+          if (Object.hasOwn(row, field)) row[field] = value;
+        }
+      }
+    }
+  }
+  const jobRows = perf.measure("jobs.classifyAndScore", () => {
+    const validated = perf.measure("jobs.exportValidation", () => addExportValidationFields(dedupeRows), volume);
+    return perf.measure("jobs.writerFit", () => addWriterFitFields(validated), volume);
+  }, volume, rows => ({ RecordsClassified: rows.length }));
   const titleDiagnosticsRows = createTitleDiagnostics(jobRows, titleRecords);
   const unmatchedTitleRows = createUnmatchedTitleRows(titleDiagnosticsRows);
   const bucketSummaryRows = createBucketSummaryRows(jobRows);
@@ -641,6 +690,7 @@ module.exports = {
   duplicatesHeaders,
   formatCsvValue,
   jobHeaders,
+  mergedPublicFeedHeaders,
   publicFeedHeaders,
   qualitySummaryHeaders,
   remoteSummaryHeaders,
