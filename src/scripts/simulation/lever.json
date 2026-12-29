@@ -1,0 +1,7 @@
+{
+  "id": "fixture-1",
+  "text": "Technical Writer",
+  "descriptionPlain": "Write documentation and API guides.",
+  "categories": { "location": "Chicago, IL", "team": "Documentation" },
+  "workplaceType": "hybrid"
+}

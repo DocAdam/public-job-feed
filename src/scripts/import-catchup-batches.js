@@ -3,7 +3,7 @@ const path = require("path");
 const { rowsToCsv } = require("../lib/csv");
 const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
 
-const defaultCatchupRoot = "/Users/adampugh/Desktop/public-job-feed-catchup";
+const defaultCatchupRoot = "/REPLACE_WITH_HOME/Desktop/public-job-feed-catchup";
 const defaultSourceRoot = path.join(defaultCatchupRoot, "batches");
 const defaultTargetRoot = fromRoot("data", "jobs", "batches");
 const defaultReportDir = path.join(defaultCatchupRoot, "reports");
@@ -224,6 +224,7 @@ async function writeReports(reportDir, generatedAt, sourceRoot, targetRoot, appl
 }
 
 async function main() {
+  require("../lib/board-cooperative-pilot").assertBoardWrite();
   const sourceRoot = path.resolve(fromRoot(), getArgValue("--source-root", defaultSourceRoot));
   const targetRoot = path.resolve(fromRoot(), getArgValue("--target-root", defaultTargetRoot));
   const reportDir = path.resolve(fromRoot(), getArgValue("--report-dir", defaultReportDir));

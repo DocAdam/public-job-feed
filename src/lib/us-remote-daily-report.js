@@ -1,6 +1,7 @@
 const fs = require("fs/promises");
 const path = require("path");
 const { parseCsvRecords } = require("./csv");
+const { hasExplicitUsLocation, isUsRemote, reportMatchesLocation } = require("./work-arrangement");
 
 const timestampPattern = /^\d{8}-\d{4}$/;
 const jobCsvName = "01_good_documentation_jobs.csv";
@@ -19,20 +20,8 @@ function jobKey(row) {
   return url || [row.Company, row.Title, row.Location].map(cleanText).join("|").toLowerCase();
 }
 
-function hasExplicitUsLocation(value) {
-  const location = cleanText(value);
-  return /\bunited\s+states\b/i.test(location)
-    || /\busa\b/i.test(location)
-    || /(?:^|[\s,;|(/-])u\.?\s*s\.?(?=$|[\s,;|)/-])/i.test(location);
-}
-
-function isConfirmedUsRemote(row) {
-  return cleanText(row["Work Arrangement"]).toLowerCase() === "remote"
-    && hasExplicitUsLocation(row.Location);
-}
-
-function filterConfirmedUsRemote(rows) {
-  return rows.filter(isConfirmedUsRemote);
+function filterConfirmedUsRemote(rows, details = []) {
+  return rows.filter(reportMatchesLocation(details, isUsRemote));
 }
 
 function missingRequiredHeaders(headers) {
@@ -48,6 +37,15 @@ async function readJobCsv(packageDir) {
     throw new Error(`${filePath} is missing required columns: ${missing.join(", ")}`);
   }
   return { filePath, rows: parsed.rows };
+}
+
+async function readJobDetails(packageDir) {
+  try {
+    return parseCsvRecords(await fs.readFile(path.join(packageDir, "03_top_matches_full.csv"), "utf8")).rows;
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 async function listTimestampedPackageDirs(packageRoot) {
@@ -71,9 +69,9 @@ async function resolveSnapshots(packageRoot, currentDir = "", previousDir = "") 
   return { current, previous };
 }
 
-function compareRows(currentRows, previousRows) {
-  const current = filterConfirmedUsRemote(currentRows);
-  const previous = filterConfirmedUsRemote(previousRows);
+function compareRows(currentRows, previousRows, { details, previousDetails } = {}) {
+  const current = filterConfirmedUsRemote(currentRows, details);
+  const previous = filterConfirmedUsRemote(previousRows, previousDetails);
   const currentByKey = new Map(current.map((row) => [jobKey(row), row]));
   const previousByKey = new Map(previous.map((row) => [jobKey(row), row]));
   const added = current.filter((row) => !previousByKey.has(jobKey(row)));
@@ -110,7 +108,7 @@ function buildMarkdown({ generatedAt, currentSnapshot, previousSnapshot, compari
     "",
     "## Filter",
     "",
-    "Includes only rows with `Work Arrangement` exactly `Remote` and an explicit US location marker: `US`, `U.S.`, `USA`, or `United States`. Hybrid, onsite, unknown, generic remote, and city/state-only listings are excluded.",
+    "Includes Remote postings with positive US eligibility from posting-specific geography. The report checks linked detailed records when available. An older US eligibility flag alone does not qualify a posting.",
     "",
     "## Summary",
     "",
@@ -131,7 +129,9 @@ module.exports = {
   compareRows,
   filterConfirmedUsRemote,
   hasExplicitUsLocation,
+  jobKey,
   jobCsvName,
   readJobCsv,
+  readJobDetails,
   resolveSnapshots,
 };

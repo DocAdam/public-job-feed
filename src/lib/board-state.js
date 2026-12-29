@@ -1,3 +1,4 @@
+const { boardListingCounts, DAY } = require("./board-listing-freshness");
 const { enumerateBoardEntries } = require("./board-registry");
 const { getAshbySlugFromUrl } = require("./ats/ashby");
 const { getBambooHRSlugFromUrl } = require("./ats/bamboohr");
@@ -64,13 +65,15 @@ function buildCoverageLookup(rows) {
     workday: getWorkdaySlugFromUrl,
   };
   for (const row of rows || []) {
-    const key = coverageKey(row.ATS, row.CompanyKey);
-    const current = byCompany.get(key);
-    if (!current || parseTime(row.LastChecked) >= parseTime(current.LastChecked)) byCompany.set(key, row);
     const ats = cleanText(row.ATS).toLowerCase();
     const reader = slugReaders[ats];
     const slug = reader ? reader(row.CareerSiteURL || row.EstimatedFetchURL || "") : "";
     const exactKey = slug ? `${ats}|${cleanText(slug).toLowerCase()}` : "";
+    const key = coverageKey(row.ATS, row.CompanyKey);
+    const current = byCompany.get(key);
+    if (!current || parseTime(row.LastChecked) >= parseTime(current.row.LastChecked)) {
+      byCompany.set(key, { row, boardKey: exactKey });
+    }
     const exactCurrent = exactKey ? byBoard.get(exactKey) : null;
     if (exactKey && (!exactCurrent || parseTime(row.LastChecked) >= parseTime(exactCurrent.LastChecked))) {
       byBoard.set(exactKey, row);
@@ -146,10 +149,14 @@ function syncBoardStateFromEntries(entries, previousState, coverageRows, now = n
   const boards = [];
 
   for (const entry of entries) {
+    const companyCoverage = coverage.byCompany.get(coverageKey(entry.ATS, entry.CompanyKey));
+    // Keep legacy fallback, but never apply a known different board's coverage.
+    const companyCoverageMatches = companyCoverage &&
+      (!companyCoverage.boardKey || companyCoverage.boardKey === entry.BoardKey);
     const coverageRow =
       coverage.byBoard.get(entry.BoardKey) ||
-      (!["workday", "icims"].includes(entry.ATS)
-        ? coverage.byCompany.get(coverageKey(entry.ATS, entry.CompanyKey))
+      (!["workday", "icims"].includes(entry.ATS) && companyCoverageMatches
+        ? companyCoverage.row
         : null);
     const previous = previousByKey.get(entry.BoardKey);
     let record = previous ? { ...previous } : newRecord(entry, coverageRow, now);
@@ -211,53 +218,137 @@ function statusRank(status) {
   return Object.prototype.hasOwnProperty.call(ranks, status) ? ranks[status] : 9;
 }
 
-function selectBoards(state, options = {}) {
-  const nowMs = parseTime(options.now || new Date().toISOString());
-  const requestedKeys = options.keys ? new Set(options.keys) : null;
-  const keysUnattemptedOnly = options.keysUnattemptedOnly === true;
-  const includeKnownGood = options.includeKnownGood === true;
-  const maxTotal = Number(options.maxTotal) > 0 ? Number(options.maxTotal) : 250;
-  const perAtsLimits = options.perAtsLimits || {};
-  const candidates = state.Boards.filter((row) => {
-    if (!row.Active || !row.FetchEligible) return false;
-    if (requestedKeys) {
-      return requestedKeys.has(row.BoardKey) && (!keysUnattemptedOnly || Number(row.AttemptCount || 0) === 0);
-    }
-    if (includeKnownGood && row.CoverageStatus === "GOOD_MATCHES_FOUND") return true;
-    return parseTime(row.NextCheckAt) <= nowMs;
-  }).sort((a, b) => {
-    return (
-      statusRank(a.CoverageStatus) - statusRank(b.CoverageStatus) ||
-      parseTime(a.NextCheckAt) - parseTime(b.NextCheckAt) ||
-      a.BoardKey.localeCompare(b.BoardKey)
-    );
-  });
+// Each provider gives two of five places to stale listings. Rotate the first
+// place by UTC day so that small caps can also reach each group.
+const selectionCycle = ["stale", "oldest", "general", "discovery", "staleCount"];
 
+function planBoardSelection(state, options = {}) {
+  const now = parseTime(options.now || new Date().toISOString());
+  const keys = options.keys ? new Set(options.keys) : null;
+  const total = Number(options.maxTotal) > 0 ? Number(options.maxTotal) : 250;
+  const limits = options.perAtsLimits || {};
+  const staleDays = Number(options.staleAfterDays ?? 7);
+  if (!Number.isFinite(staleDays) || staleDays <= 0) throw new Error("Expected positive stale-after-days");
+  const evidence = options.listingEvidence?.byBoard || new Map();
   const groups = new Map();
-  for (const row of candidates) {
-    if (!groups.has(row.ATS)) groups.set(row.ATS, []);
-    groups.get(row.ATS).push(row);
+  const seenEvidence = new Set();
+  const summary = {
+    StaleAfterDays: staleDays, Sources: options.listingEvidence?.sources || {},
+    Providers: {}, StaleDeferred: {}, StaleSelectedBoards: [],
+    SelectedListings: { Relevant: 0, Stale: 0, Older7: 0, Older14: 0, StalePublic: 0, StaleFinder: 0 },
+  };
+  const deferred = (reason, key, stale) => {
+    const group = summary.StaleDeferred[reason] ||= { Boards: 0, Listings: 0, Examples: [] };
+    group.Boards++;
+    group.Listings += stale;
+    group.Examples.push(key);
+    group.Examples.sort();
+    if (group.Examples.length > 5) group.Examples.pop();
+  };
+  for (const row of state.Boards) {
+    if (keys && (!keys.has(row.BoardKey) || (options.keysUnattemptedOnly && Number(row.AttemptCount)))) continue;
+    const listings = evidence.get(row.BoardKey);
+    const counts = listings && boardListingCounts(listings, parseTime(row.LastSuccessAt), now, staleDays);
+    if (listings) seenEvidence.add(row.BoardKey);
+    if (!row.Active || !row.FetchEligible) {
+      if (counts?.Stale) deferred("inactiveOrIneligible", row.BoardKey, counts.Stale);
+      continue;
+    }
+    const stats = summary.Providers[row.ATS] ||= {
+      Due: 0, Candidates: 0, Selected: 0, SelectedDue: 0, SelectedStaleBoards: 0, SelectedStaleListings: 0,
+      SelectedNeverAttempted: 0, SelectedRetries: 0, RetryDelayed: 0, OldestUnselectedWaitDays: null, Places: {},
+    };
+    const next = parseTime(row.NextCheckAt);
+    const due = next <= now;
+    if (due) stats.Due++;
+    const retry = row.CoverageStatus === "FETCH_FAILED";
+    if (!due && retry) stats.RetryDelayed++;
+    if (!keys && !due && !(options.includeKnownGood === true && row.CoverageStatus === "GOOD_MATCHES_FOUND")) {
+      if (counts?.Stale) deferred(retry ? "retryBackoff" : "notDue", row.BoardKey, counts.Stale);
+      continue;
+    }
+    stats.Candidates++;
+    const group = groups.get(row.ATS) || [];
+    group.push({ row, counts, due, next, rank: statusRank(row.CoverageStatus),
+      waitSince: parseTime(row.LastAttemptAt || row.FirstSeenAt), never: !row.LastAttemptAt && !Number(row.AttemptCount) });
+    groups.set(row.ATS, group);
   }
-  const atsOrder = Array.from(groups.keys()).sort();
-  const selected = [];
-  const selectedByAts = new Map();
-  let madeProgress = true;
+  for (const [key, listings] of evidence) {
+    if (seenEvidence.has(key) || keys) continue;
+    const counts = boardListingCounts(listings, 0, now, staleDays);
+    if (counts.Stale) deferred("absentFromRegistry", key, counts.Stale);
+  }
 
-  while (selected.length < maxTotal && madeProgress) {
-    madeProgress = false;
-    for (const ats of atsOrder) {
-      if (selected.length >= maxTotal) break;
-      const count = selectedByAts.get(ats) || 0;
-      const cap = Number(perAtsLimits[ats]) > 0 ? Number(perAtsLimits[ats]) : maxTotal;
-      const group = groups.get(ats);
-      if (count >= cap || group.length === 0) continue;
-      selected.push(group.shift());
-      selectedByAts.set(ats, count + 1);
-      madeProgress = true;
+  const byKey = (a, b) => a.row.BoardKey.localeCompare(b.row.BoardKey);
+  const byWait = (a, b) => a.waitSince - b.waitSince || byKey(a, b);
+  const selected = [];
+  const chosen = new Set();
+  const day = Math.floor(now / DAY);
+  const order = [...groups.keys()].sort();
+  if (!keys && total < order.length) order.push(...order.splice(0, day % order.length));
+  const providers = order.map(ats => {
+    const group = groups.get(ats);
+    const general = group.sort((a, b) => a.rank - b.rank || a.next - b.next || byKey(a, b));
+    const due = keys ? [] : group.filter(item => item.due).sort(byWait);
+    const stale = due.filter(item => item.counts?.Stale).sort((a, b) =>
+      a.waitSince - b.waitSince || a.counts.Oldest - b.counts.Oldest || byKey(a, b));
+    const queues = {
+      general,
+      discovery: due.filter(item => item.never),
+      oldest: due,
+      stale,
+      // Stable sort retains the wait order for equal counts.
+      staleCount: [...stale].sort((a, b) => b.counts.Stale - a.counts.Stale),
+    };
+    return { queues, cursors: { general: 0, discovery: 0, oldest: 0, stale: 0, staleCount: 0 }, stats: summary.Providers[ats],
+      cap: Number(limits[ats]) > 0 ? Number(limits[ats]) : total };
+  });
+  let progress = true;
+  while (selected.length < total && progress) {
+    progress = false;
+    for (const { queues, cursors, stats, cap } of providers) {
+      if (selected.length >= total || stats.Selected >= cap || stats.Selected === stats.Candidates) continue;
+      const preferred = keys ? "general" : selectionCycle[(stats.Selected + day) % selectionCycle.length];
+      for (const place of preferred === "general" ? ["general"] : [preferred, "general"]) {
+        const queue = queues[place];
+        while (cursors[place] < queue.length && chosen.has(queue[cursors[place]].row.BoardKey)) cursors[place]++;
+        if (cursors[place] === queue.length) continue;
+        const item = queue[cursors[place]++];
+        chosen.add(item.row.BoardKey);
+        selected.push(item.row);
+        stats.Selected++;
+        stats.Places[place] = (stats.Places[place] || 0) + 1;
+        if (item.due) stats.SelectedDue++;
+        if (item.never) stats.SelectedNeverAttempted++;
+        if (item.row.CoverageStatus === "FETCH_FAILED") stats.SelectedRetries++;
+        if (item.counts) {
+          if (item.counts.Stale) {
+            stats.SelectedStaleBoards++;
+            summary.StaleSelectedBoards.push({ BoardKey: item.row.BoardKey, Listings: item.counts.Stale,
+              Older7: item.counts.Older7, Older14: item.counts.Older14 });
+          }
+          stats.SelectedStaleListings += item.counts.Stale;
+          for (const key of Object.keys(summary.SelectedListings)) summary.SelectedListings[key] += item.counts[key];
+        }
+        progress = true;
+        break;
+      }
     }
   }
+  for (const { queues, stats, cap } of providers) {
+    for (const item of queues.general) {
+      if (chosen.has(item.row.BoardKey)) continue;
+      if (item.due && item.waitSince) {
+        stats.OldestUnselectedWaitDays = Math.max(stats.OldestUnselectedWaitDays || 0, Math.floor((now - item.waitSince) / DAY));
+      }
+      if (item.counts?.Stale) deferred(stats.Selected >= cap ? "providerCap" : "totalCap", item.row.BoardKey, item.counts.Stale);
+    }
+  }
+  return { selected, summary };
+}
 
-  return selected;
+function selectBoards(state, options) {
+  return planBoardSelection(state, options).selected;
 }
 
 function updateBoardState(state, fetchLogRows, jobRows, now = new Date().toISOString()) {
@@ -292,6 +383,7 @@ function updateBoardState(state, fetchLogRows, jobRows, now = new Date().toISOSt
       LastSuccessAt: ["success", "empty"].includes(status) ? fetchedAt : record.LastSuccessAt,
       LastError: cleanText(log.Error),
       LastErrorClass: cleanText(log.ErrorClass),
+      LastDiagnostic: status === "failed" ? (log.Diagnostic || null) : null,
       JobCount: counts.jobs,
       GoodMatchCount: counts.good,
       AttemptCount: Number(record.AttemptCount || 0) + 1,
@@ -307,6 +399,7 @@ module.exports = {
   STATUS_INTERVAL_HOURS,
   getIntervalHours,
   nextCheckAt,
+  planBoardSelection,
   selectBoards,
   syncBoardState,
   syncBoardStateFromEntries,

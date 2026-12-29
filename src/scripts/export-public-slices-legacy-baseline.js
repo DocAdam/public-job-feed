@@ -315,6 +315,7 @@ function getDemotedHighScoreRows(rows) {
 }
 
 async function main() {
+  require('../lib/board-cooperative-pilot').assertIndependentReleaseDestination(publicDir);
   const options = parseOptions();
 
   if (!(await fileExists(inputPath))) {

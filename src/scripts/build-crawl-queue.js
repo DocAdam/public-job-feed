@@ -122,13 +122,13 @@ async function writeCsv(filePath, headers, rows) {
 }
 
 async function main() {
+  require('../lib/catalog-cooperative-pilot').assertCatalogWrite();
   if (!(await fileExists(registryCandidatesPath))) {
     console.log("Company registry candidates file is missing.");
     console.log(`Expected: ${registryCandidatesPath}`);
     console.log("Run:");
     console.log("  npm run catalogs:analyze");
-    process.exitCode = 1;
-    return;
+    throw new Error("Company registry candidates file is missing.");
   }
 
   await ensureDir(crawlDir);
@@ -170,7 +170,8 @@ async function main() {
   console.log(crawlDir);
 }
 
-main().catch((error) => {
+if (require.main === module) main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+module.exports = { main };

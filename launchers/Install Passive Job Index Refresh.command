@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-PROJECT_DIR="/Users/adampugh/GitHub/public-job-feed"
+PROJECT_DIR="/REPLACE_WITH_HOME/GitHub/public-job-feed"
 LABEL="com.public-job-feed.maintain-index"
 SOURCE="$PROJECT_DIR/launchers/$LABEL.plist.example"
 TARGET="$HOME/Library/LaunchAgents/$LABEL.plist"

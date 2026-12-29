@@ -1,4 +1,5 @@
 const { normalizeTitle } = require("./job-titles");
+const { getWorkdayPostingIdentity } = require("./ats/workday");
 
 function cleanText(value) {
   if (value === null || value === undefined) {
@@ -27,10 +28,26 @@ function getCanonicalURLKey(value) {
   try {
     const url = new URL(text);
     const pathname = url.pathname.replace(/\/+$/g, "");
-    return `${url.protocol.toLowerCase()}//${url.hostname.toLowerCase()}${pathname}`;
+    const jobIds = [...new Set(url.searchParams.getAll("gh_jid").filter((value) => /^\d+$/.test(value)))].sort();
+    const query = new URLSearchParams(jobIds.map((id) => ["gh_jid", id])).toString();
+    return `${url.protocol.toLowerCase()}//${url.hostname.toLowerCase()}${pathname}${query ? `?${query}` : ""}`;
   } catch (error) {
     return "";
   }
+}
+
+function isWorkdayPosting(row) {
+  return cleanText(row.ATS).toLowerCase() === "workday";
+}
+
+function getStablePostingIdentity(row) {
+  if (isWorkdayPosting(row)) return getWorkdayPostingIdentity(row);
+  const ats = cleanText(row.ATS).toLowerCase();
+  // Curated submissions use the catalog slug for the submission ID, not a board.
+  const board = cleanText(ats === "direct-employer" ? row.CompanyKey || row.Company || row.CatalogSlug
+    : row.CatalogSlug || row.CompanyKey || row.Company).toLowerCase();
+  const rawJobId = cleanText(row.RawJobId);
+  return ats && board && rawJobId ? { source: `${ats}:${board}`, rawJobId, postingId: rawJobId } : null;
 }
 
 function getCompanyTitleLocationKey(row) {
@@ -126,4 +143,6 @@ module.exports = {
   getCompanyTitleLocationKey,
   getDuplicateSummary,
   getJobKey,
+  getStablePostingIdentity,
+  isWorkdayPosting,
 };

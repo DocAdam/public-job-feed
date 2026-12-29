@@ -26,6 +26,10 @@ const defaultEmptyRecord = {
   DatePosted: "",
   Salary: "",
   Department: "",
+  EmploymentSchedule: "Not stated",
+  EmploymentTerms: [],
+  EmploymentTypeStatus: "not_stated",
+  EmploymentTypeEvidence: [],
 
   SalaryDetected: false,
   SalaryMin: "",
@@ -35,10 +39,12 @@ const defaultEmptyRecord = {
   SalaryText: "",
   SalaryReviewReason: "No salary range detected",
 
+  WorkArrangement: "Unknown",
   RemoteStatus: "Unknown",
   RemoteSignal: "",
   RemoteConfidence: "none",
   LocationCountrySignal: "",
+  LocationMetadata: null,
   USRemoteEligible: "unknown",
   LocationRisk: "UNKNOWN",
   LocationReviewReason: "Insufficient location/work arrangement signal",
@@ -70,7 +76,7 @@ const defaultEmptyRecord = {
 };
 
 function createEmptyCanonicalRecord() {
-  return { ...defaultEmptyRecord };
+  return { ...defaultEmptyRecord, EmploymentTerms: [], EmploymentTypeEvidence: [] };
 }
 
 module.exports = {

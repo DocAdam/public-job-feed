@@ -1,3 +1,4 @@
+const { EMPLOYMENT_FIELDS } = require("../../lib/employment-type");
 const path = require("path");
 const Database = require("better-sqlite3");
 
@@ -6,13 +7,33 @@ class ExportRunReader {
     this.db = new Database(path.join(runDir, "run-store.sqlite"), { readonly: true });
   }
 
-  *iterateRawSlice(sliceName) {
+  assertStagingInputs() {
+    if (!this.db.pragma("table_info(rows)").some(field => field.name === "original_employment")) {
+      throw new Error("Staging data predates CSV source preservation and daily metrics. Start a new dry run.");
+    }
+    if (!this.db.pragma("table_info(slice_company_values)").some(field => field.name === "field")) {
+      throw new Error("Staging data lacks separate company keys and names. Start a new dry run.");
+    }
+    const index = this.db.prepare("SELECT value FROM run_metadata WHERE key = 'decisionIndex'").get();
+    if (index?.value !== "slice-v1") {
+      throw new Error("Staging data lacks slice-relative decision indexes. Start a new dry run.");
+    }
+  }
+
+  *iterateRawSlice(sliceName, { originalEmployment = false } = {}) {
     const statement = this.db.prepare(`
-      SELECT r.row_json
+      SELECT r.row_json, r.original_employment
       FROM slice_memberships m JOIN rows r ON r.id = m.row_id
       WHERE m.slice_name = ? ORDER BY m.membership_sequence
     `);
-    for (const row of statement.iterate(sliceName)) yield JSON.parse(row.row_json);
+    for (const record of statement.iterate(sliceName)) {
+      const row = JSON.parse(record.row_json);
+      if (originalEmployment && record.original_employment) {
+        for (const key of EMPLOYMENT_FIELDS) delete row[key];
+        Object.assign(row, JSON.parse(record.original_employment));
+      }
+      yield row;
+    }
   }
 
   *iterateSelectedSlice(sliceName) {

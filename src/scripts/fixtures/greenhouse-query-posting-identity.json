@@ -1,0 +1,195 @@
+{
+  "sourceBatch": "maintain-due-greenhouse-20261126t131140-917f0eb4-1775-43da-95ec-a929c61ba851-59ba38e0-84c2-42d2-9477-69ad82425679",
+  "groups": [
+    {
+      "CatalogSlug": "pivotbio",
+      "canonicalPath": "https://www.pivotbio.com/job-description",
+      "postings": [
+        {
+          "RawJobId": "8869472002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8869472002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8586256002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8586256002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8945994002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8945994002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8894739002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8894739002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8924414002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8924414002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8841885002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8841885002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8945836002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8945836002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        },
+        {
+          "RawJobId": "8635600002",
+          "URL": "https://www.pivotbio.com/job-description?gh_jid=8635600002",
+          "FetchedAt": "2026-11-26T13:12:24.812Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "avepoint",
+      "canonicalPath": "https://www.avepoint.com/careers/job-detail",
+      "postings": [
+        {
+          "RawJobId": "7026175",
+          "URL": "https://www.avepoint.com/careers/job-detail?gh_jid=7026175",
+          "FetchedAt": "2026-11-26T13:12:26.642Z"
+        },
+        {
+          "RawJobId": "8092171",
+          "URL": "https://www.avepoint.com/careers/job-detail?gh_jid=8092171",
+          "FetchedAt": "2026-11-26T13:12:26.642Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "liquibase",
+      "canonicalPath": "https://www.liquibase.com/company/careers",
+      "postings": [
+        {
+          "RawJobId": "8383117",
+          "URL": "https://www.liquibase.com/company/careers?gh_jid=8383117",
+          "FetchedAt": "2026-11-26T13:12:36.712Z"
+        },
+        {
+          "RawJobId": "8157150",
+          "URL": "https://www.liquibase.com/company/careers?gh_jid=8157150",
+          "FetchedAt": "2026-11-26T13:12:36.712Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "fivetran",
+      "canonicalPath": "https://www.fivetran.com/careers/job",
+      "postings": [
+        {
+          "RawJobId": "8215273003",
+          "URL": "https://www.fivetran.com/careers/job?gh_jid=8215273003",
+          "FetchedAt": "2026-11-26T13:12:38.474Z"
+        },
+        {
+          "RawJobId": "7494261003",
+          "URL": "https://www.fivetran.com/careers/job?gh_jid=7494261003",
+          "FetchedAt": "2026-11-26T13:12:38.474Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "stripe",
+      "canonicalPath": "https://stripe.com/jobs/search",
+      "postings": [
+        {
+          "RawJobId": "8172510",
+          "URL": "https://stripe.com/jobs/search?gh_jid=8172510",
+          "FetchedAt": "2026-11-26T13:12:39.141Z"
+        },
+        {
+          "RawJobId": "8332467",
+          "URL": "https://stripe.com/jobs/search?gh_jid=8332467",
+          "FetchedAt": "2026-11-26T13:12:39.141Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "metrostarsystems",
+      "canonicalPath": "https://metrostar.com/job-post",
+      "postings": [
+        {
+          "RawJobId": "8196315003",
+          "URL": "https://metrostar.com/job-post/?gh_jid=8196315003",
+          "FetchedAt": "2026-11-26T13:12:40.527Z"
+        },
+        {
+          "RawJobId": "8002516003",
+          "URL": "https://metrostar.com/job-post/?gh_jid=8002516003",
+          "FetchedAt": "2026-11-26T13:12:40.527Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "lucanetgroup",
+      "canonicalPath": "https://www.lucanet.com/en/careers/jobs",
+      "postings": [
+        {
+          "RawJobId": "4944275101",
+          "URL": "https://www.lucanet.com/en/careers/jobs/?gh_jid=4944275101",
+          "FetchedAt": "2026-11-26T13:12:41.599Z"
+        },
+        {
+          "RawJobId": "4969721101",
+          "URL": "https://www.lucanet.com/en/careers/jobs/?gh_jid=4969721101",
+          "FetchedAt": "2026-11-26T13:12:41.599Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "digicert",
+      "canonicalPath": "https://www.digicert.com/careers",
+      "postings": [
+        {
+          "RawJobId": "8929207002",
+          "URL": "https://www.digicert.com/careers/?gh_jid=8929207002",
+          "FetchedAt": "2026-11-26T13:12:43.649Z"
+        },
+        {
+          "RawJobId": "8956076002",
+          "URL": "https://www.digicert.com/careers/?gh_jid=8956076002",
+          "FetchedAt": "2026-11-26T13:12:43.649Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "digitalocean98",
+      "canonicalPath": "https://www.digitalocean.com/careers/position/apply",
+      "postings": [
+        {
+          "RawJobId": "8358746",
+          "URL": "https://www.digitalocean.com/careers/position/apply/?gh_jid=8358746",
+          "FetchedAt": "2026-11-26T13:12:43.927Z"
+        },
+        {
+          "RawJobId": "7536702",
+          "URL": "https://www.digitalocean.com/careers/position/apply/?gh_jid=7536702",
+          "FetchedAt": "2026-11-26T13:12:43.927Z"
+        }
+      ]
+    },
+    {
+      "CatalogSlug": "sambanovasystems",
+      "canonicalPath": "https://sambanova.ai/sambanova-available-positions",
+      "postings": [
+        {
+          "RawJobId": "6271183004",
+          "URL": "https://sambanova.ai/sambanova-available-positions/?gh_jid=6271183004",
+          "FetchedAt": "2026-11-26T13:12:46.363Z"
+        },
+        {
+          "RawJobId": "6224936004",
+          "URL": "https://sambanova.ai/sambanova-available-positions/?gh_jid=6224936004",
+          "FetchedAt": "2026-11-26T13:12:46.363Z"
+        }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@ set -e
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-PROJECT_DIR="/Users/adampugh/GitHub/public-job-feed"
+PROJECT_DIR="/REPLACE_WITH_HOME/GitHub/public-job-feed"
 RUN_LOG="$PROJECT_DIR/data/jobs/runs/run-planned-batches-latest.md"
 
 cd "$PROJECT_DIR"

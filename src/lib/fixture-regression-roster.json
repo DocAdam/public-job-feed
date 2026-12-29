@@ -1,0 +1,206 @@
+{
+  "revision": "c36669d703d69d8f5bcba112b3f2827ea81d5b2e",
+  "runner": "node src/scripts/run-test-suite.js",
+  "suites": [
+    {
+      "name": "jobs:test-employment-type",
+      "script": "node src/scripts/test-employment-type.js"
+    },
+    {
+      "name": "jobs:test-employment-integration",
+      "script": "node src/scripts/test-employment-integration.js"
+    },
+    {
+      "name": "jobs:test-history-backup",
+      "script": "node src/scripts/test-history-backup.js"
+    },
+    {
+      "name": "jobs:test-package-disposition",
+      "script": "node src/scripts/test-package-snapshot-disposition.js"
+    },
+    {
+      "name": "jobs:test-history-finalization",
+      "script": "node src/scripts/test-history-package-finalization.js"
+    },
+    {
+      "name": "jobs:test-installed-package-evidence",
+      "script": "node src/scripts/test-installed-package-evidence.js"
+    },
+    {
+      "name": "jobs:test-catalog-maintenance",
+      "script": "node src/scripts/test-catalog-maintenance.js"
+    },
+    {
+      "name": "jobs:test-batch-history",
+      "script": "node src/scripts/test-batch-history.js"
+    },
+    {
+      "name": "jobs:test-board-freshness",
+      "script": "node src/scripts/test-board-freshness.js"
+    },
+    {
+      "name": "jobs:test-ats-errors",
+      "script": "node src/scripts/test-ats-error-classification.js"
+    },
+    {
+      "name": "jobs:test-failure-investigation",
+      "script": "node src/scripts/test-failure-investigation.js"
+    },
+    {
+      "name": "jobs:test-board-probe",
+      "script": "node src/scripts/test-board-probe.js"
+    },
+    {
+      "name": "jobs:test-ashby-workplace",
+      "script": "node src/scripts/test-ashby-workplace.js"
+    },
+    {
+      "name": "jobs:test-location-work-arrangement-expected",
+      "script": "node src/scripts/test-location-work-arrangement-expected.js"
+    },
+    {
+      "name": "jobs:test-passive-launcher",
+      "script": "node src/scripts/test-passive-launcher.js"
+    },
+    {
+      "name": "jobs:test-index-run-records",
+      "script": "node src/scripts/test-index-run-records.js"
+    },
+    {
+      "name": "jobs:test-ats-alert",
+      "script": "node src/scripts/test-ats-anomaly-alert.js"
+    },
+    {
+      "name": "jobs:test-title-category",
+      "script": "node src/scripts/test-title-category.js"
+    },
+    {
+      "name": "jobs:test-dedupe-select",
+      "script": "node src/scripts/test-dedupe-select.js"
+    },
+    {
+      "name": "jobs:test-ingestion-evidence",
+      "script": "node src/scripts/test-ingestion-evidence.js"
+    },
+    {
+      "name": "jobs:test-provider-response-integrity",
+      "script": "node src/scripts/test-provider-response-integrity.js"
+    },
+    {
+      "name": "jobs:test-pagination-completeness",
+      "script": "node src/scripts/test-pagination-completeness.js"
+    },
+    {
+      "name": "jobs:test-public-feed-board-exclusions",
+      "script": "node src/scripts/test-public-feed-board-exclusions.js"
+    },
+    {
+      "name": "jobs:test-core-pipeline",
+      "script": "node src/scripts/test-core-pipeline.js"
+    },
+    {
+      "name": "jobs:test-streaming-export-phase-1",
+      "script": "node src/scripts/test-streaming-export-phase-1.js"
+    },
+    {
+      "name": "jobs:test-release",
+      "script": "node src/scripts/test-release.js"
+    },
+    {
+      "name": "jobs:test-gsheet-grouping",
+      "script": "node src/scripts/test-gsheet-grouping.js"
+    },
+    {
+      "name": "jobs:test-gsheet-package",
+      "script": "node src/scripts/test-gsheet-package.js"
+    },
+    {
+      "name": "jobs:test-url-health",
+      "script": "node src/scripts/test-job-url-health.js"
+    },
+    {
+      "name": "jobs:test-outbound-security",
+      "script": "node src/scripts/test-outbound-security.js"
+    },
+    {
+      "name": "jobs:test-gsheet-url-pruning",
+      "script": "node src/scripts/test-gsheet-url-pruning.js"
+    },
+    {
+      "name": "jobs:test-publication-quality-review",
+      "script": "node --test src/scripts/test-publication-quality-review.js"
+    },
+    {
+      "name": "jobs:test-scoring",
+      "script": "node src/scripts/test-scoring.js"
+    },
+    {
+      "name": "jobs:test-greenhouse-normalize",
+      "script": "node src/scripts/test-greenhouse-normalize.js"
+    },
+    {
+      "name": "jobs:test-job-finder-consumer",
+      "script": "node src/scripts/test-job-finder-consumer.js"
+    },
+    {
+      "name": "jobs:compare-last-release",
+      "script": "node src/scripts/compare-last-release.js"
+    },
+    {
+      "name": "jobs:test-trends",
+      "script": "node src/scripts/test-trends.js"
+    },
+    {
+      "name": "jobs:test-us-remote-report",
+      "script": "node src/scripts/test-us-remote-daily-report.js"
+    },
+    {
+      "name": "jobs:test-international-remote-report",
+      "script": "node src/scripts/test-international-remote-daily-report.js"
+    },
+    {
+      "name": "jobs:test-all-remote-report",
+      "script": "node src/scripts/test-all-remote-daily-report.js"
+    },
+    {
+      "name": "jobs:test-substack-full-report",
+      "script": "node src/scripts/test-substack-full-report.js"
+    },
+    {
+      "name": "jobs:test-content-metrics",
+      "script": "node src/scripts/test-content-metrics.js"
+    },
+    {
+      "name": "jobs:test-status-dashboard",
+      "script": "node src/scripts/test-status-dashboard.js"
+    },
+    {
+      "name": "jobs:test-refresh-launcher",
+      "script": "node src/scripts/test-refresh-launcher.js"
+    },
+    {
+      "name": "jobs:test-standalone-replay",
+      "script": "node src/scripts/test-standalone-replay.js"
+    },
+    {
+      "name": "jobs:test-curated-submissions",
+      "script": "node src/scripts/test-curated-submissions.js"
+    },
+    {
+      "name": "jobs:test-refresh-reports",
+      "script": "node src/scripts/test-refresh-reports.js"
+    },
+    {
+      "name": "jobs:test-review-improvements",
+      "script": "node src/scripts/test-review-improvements.js"
+    },
+    {
+      "name": "jobs:test-history",
+      "script": "node src/scripts/test-jobs-history.js"
+    },
+    {
+      "name": "jobs:test-history-content",
+      "script": "node src/scripts/test-history-content.js"
+    }
+  ]
+}

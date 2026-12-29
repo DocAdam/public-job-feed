@@ -2,6 +2,7 @@ const fs = require("fs/promises");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 const { fromRoot } = require("../lib/files");
+const { requestCommand } = require("../lib/cooperative-command");
 
 const defaultRoots = [
   fromRoot("src"),
@@ -20,8 +21,17 @@ async function pathExists(filePath) {
 }
 
 function findDatalessFiles(roots) {
+  const args = [...roots, "-flags", "+dataless", "-type", "f", "-print"];
+  const granted = requestCommand("find", args);
+  if (granted) return granted.then(({ code, stdout, stderr }) => {
+    if (code !== 0) {
+      if (/unknown primary|illegal option|bad flag/i.test(stderr)) return [];
+      throw Error(stderr || "find exited with code " + code);
+    }
+    return stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  });
   return new Promise((resolve, reject) => {
-    execFile("find", [...roots, "-flags", "+dataless", "-type", "f", "-print"], (error, stdout, stderr) => {
+    execFile("find", args, (error, stdout, stderr) => {
       if (error) {
         if (/unknown primary|illegal option|bad flag/i.test(stderr || error.message || "")) {
           resolve([]);
@@ -48,8 +58,13 @@ function getDisplayPath(filePath) {
 }
 
 function probeReadable(filePath) {
+  const args = ["-c", "1", filePath];
+  const granted = requestCommand("head", args);
+  if (granted) return granted.then(({ code }) => ({
+    filePath, ok: code === 0, issue: code === 0 ? "" : `read exited with code ${code}`
+  }));
   return new Promise((resolve) => {
-    const child = spawn("head", ["-c", "1", filePath], {
+    const child = spawn("head", args, {
       stdio: ["ignore", "ignore", "pipe"],
     });
     const timer = setTimeout(() => {

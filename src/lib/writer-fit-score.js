@@ -206,9 +206,9 @@ function normalizeSearchText(value) {
 }
 
 function hasPhrase(text, phrase) {
-  const normalizedText = normalizeSearchText(text);
+  // Callers pass text from the normalized title and description helpers.
   const normalizedPhrase = normalizeSearchText(phrase);
-  return normalizedText.includes(normalizedPhrase);
+  return text.includes(normalizedPhrase);
 }
 
 function hasAnyPhrase(text, phrases) {
@@ -362,6 +362,16 @@ function applyV3Penalties(row, state) {
 }
 
 function hasWatchlistStrongTitleMatch(row) {
+  // A token match can omit "content" from this watchlist title entirely.
+  // Do not use the matched title itself as proof of content work in that case.
+  if (row.TitleMatchType === "token" &&
+      normalizeSearchText(row.MatchedWatchlistTitle) === "technical content developer") {
+    const title = getTitleText(row);
+    if (/\btechnical developer\b/.test(title) && !/\bcontent\b/.test(title) &&
+        !hasStrongWriterDocSignal({ ...row, MatchedWatchlistTitle: "" })) {
+      return false;
+    }
+  }
   return (
     row.TitleReviewBucket === "STRONG_MATCH" &&
     ["exact", "contains", "token"].includes(row.TitleMatchType) &&

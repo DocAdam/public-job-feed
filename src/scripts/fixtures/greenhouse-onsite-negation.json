@@ -1,0 +1,111 @@
+{
+  "provenance": {
+    "packageId": "20261117-2049",
+    "sourceArtifact": "03_top_matches_full.csv",
+    "sourceField": "Description",
+    "note": "Saved role-specific excerpt from the detailed selected row. The fixture omits unrelated posting text."
+  },
+  "job": {
+    "id": "5718404003",
+    "title": "Senior Content Writer",
+    "absolute_url": "https://job-boards.greenhouse.io/cfoinsights/jobs/5718404003",
+    "location": {
+      "name": "London, United Kingdom"
+    },
+    "content": "<p>Monday - Friday we work from our office (next to Victoria Station) and do not offer remote work.</p>",
+    "first_published": "2026-11-01T12:00:00.000Z"
+  },
+  "expectedRemoteStatus": "Onsite",
+  "samlino": {
+    "provenance": {
+      "packageId": "20261118-0959",
+      "sourceBatch": "maintain-due-greenhouse-20261117t220002-2f5a8102-6233-4fee-9da2-ee18d0114cc0-042fd0cc-5071-44a3-9a7d-6b81ca1ba84d",
+      "sourceArtifact": "public-job-feed-batch.json",
+      "sourceField": "Description",
+      "note": "Each fixture keeps the exact saved schedule and remote-work sentences used by the classifier. Unrelated posting text is omitted."
+    },
+    "jobs": [
+      {
+        "id": "6221512003",
+        "title": "Content Writer - Samlino.dk",
+        "absolute_url": "https://job-boards.greenhouse.io/samlino/jobs/6221512003",
+        "location": {
+          "name": "Copenhagen, Denmark"
+        },
+        "content": "<p>Start date and schedule</p><p>Flexible start date. Monday to Friday, we thrive in our office environment, where we create magic. Remote work options are currently unavailable, as we believe in the power of collaboration and synergy that arises from working together.</p>",
+        "first_published": "2026-11-17T12:00:00.000Z",
+        "expectedRemoteStatus": "Onsite"
+      },
+      {
+        "id": "6221507003",
+        "title": "Content Manager - Samlino.dk",
+        "absolute_url": "https://job-boards.greenhouse.io/samlino/jobs/6221507003",
+        "location": {
+          "name": "Copenhagen, Denmark"
+        },
+        "content": "<p>Start date and schedule</p><p>Flexible start date. Monday to Friday, we thrive in our office environment, where we create magic. Remote work options are currently unavailable, as we believe in the power of collaboration and synergy that arises from working together.</p>",
+        "first_published": "2026-11-17T12:00:00.000Z",
+        "expectedRemoteStatus": "Onsite"
+      }
+    ]
+  },
+  "tenALabs": {
+    "provenance": {
+      "packageId": "20261118-0959",
+      "sourceBatch": "maintain-due-greenhouse-20261118t142243-f88c68f4-b649-4fa5-9bfc-6616a52347da-70749a22-f4f4-4f79-8fca-5ef42d6f72fe",
+      "sourceArtifact": "public-job-feed-batch.json",
+      "sourceField": "Description",
+      "descriptionSha256": "387bcc07e58bdc0dc438627359695b76428e35957b0f8dc062c3a3dc7d209270",
+      "note": "The fixture keeps the exact saved Location and Location & Travel Expectations prose used by the classifier. Unrelated posting text is omitted."
+    },
+    "savedJob": {
+      "id": "4467508009",
+      "title": "Technical Writer & Instructional Designer",
+      "absolute_url": "https://job-boards.greenhouse.io/10alabs/jobs/4467508009",
+      "location": {
+        "name": "Remote"
+      },
+      "content": "<p>Location & Travel Expectations</p><p>We are primarily seeking candidates based in the Washington, DC, New York City, San Francisco Bay Area, and Denver metropolitan areas. Candidates hired in these locations will be expected to work from a 10a Labs office at least two days per week. All new hires will participate in in-person onboarding in Washington, DC, New York City, or San Francisco during their first week. Occasional travel may also be required for interviews, in-person meetings, and other business needs.</p>",
+      "first_published": "2026-10-15T12:00:00.000Z"
+    },
+    "expectedRemoteStatusFromSavedInputs": "Unknown",
+    "expectedRemoteStatusWhenRemoteOutsideIsExplicit": "Remote"
+  },
+  "adyenHybridSchedule": {
+    "provenance": {
+      "packageId": "20261117-2049",
+      "sourceArtifact": "data/jobs/public/public-job-feed-latest.json",
+      "sourceField": "Description",
+      "note": "Exact saved sentence from Greenhouse ID 7340050 in the migration input."
+    },
+    "savedJob": {
+      "id": "7340050",
+      "title": "Account Manager",
+      "absolute_url": "https://job-boards.greenhouse.io/adyen/jobs/7340050",
+      "location": {
+        "name": "London"
+      },
+      "content": "<p>This role is based out of our London office (3x in the office, 2x WFH). We do not offer remote-only roles.</p>",
+      "first_published": "2025-11-17T07:58:55-05:00"
+    },
+    "expectedRemoteStatus": "Hybrid"
+  },
+  "adyen": {
+    "savedJob": {
+      "id": "8242353",
+      "title": "Content Writer, Global",
+      "absolute_url": "https://job-boards.greenhouse.io/adyen/jobs/8242353",
+      "location": {
+        "name": "Amsterdam"
+      },
+      "content": "<p>This role will work from our Amsterdam office and report directly to our Global Content Lead.</p><p>This role is based out of our Amsterdam office.</p><p>We are an office-first company and value in-person collaboration; we do not offer remote-only roles.</p>",
+      "first_published": "2026-10-28T12:00:00.000Z"
+    },
+    "expectedRemoteStatusFromSavedInputs": "Unknown",
+    "expectedRemoteStatusWhenScheduleIsAvailable": "Hybrid",
+    "externalEvidenceNotAvailableToNormalizer": {
+      "url": "https://job-boards.greenhouse.io/adyen/jobs/8242353#app",
+      "statement": "The employer application form says three days in the Amsterdam office and two days from home."
+    }
+  }
+}

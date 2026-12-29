@@ -16,13 +16,30 @@ build/
 Thumbs.db
 
 # Large data directories - tracked externally or via LFS
-data/
+data/*
+!data/config/
+data/config/*
+!data/config/location-aliases.json
+!data/config/location-cities.json
+!data/config/location-countries.json
+!data/config/location-subdivisions.json
+!data/config/work-arrangement-aliases.json
 
-# Logs and temp files
+# Local operations, generated evidence and private work
+/.scratch/
+/.gdj*
+/.verified-releases/
+/operation-*/
+/selection-plan.json
+/reports/
+/previews/
+/research/
+/verification/*
+!/verification/spreadsheet-literal-text-20261201/
+/verification/spreadsheet-literal-text-20261201/*
+!/verification/spreadsheet-literal-text-20261201/consumer-qualification.csv
 *.log
 tmp/
 temp/
-
-# Environment variables
 .env
 .env.*

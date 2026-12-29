@@ -1,3 +1,5 @@
+const { sliceHeaders } = require("../lib/job-export");
+const { EMPLOYMENT_FIELDS, ensureEmploymentType } = require("../lib/employment-type");
 const fs = require("fs/promises");
 const path = require("path");
 const { getDedupeKeys } = require("../adapters/exports/export-dedupe");
@@ -66,6 +68,10 @@ function getMaxRssBytes() {
   return process.resourceUsage().maxRSS * 1024;
 }
 
+function employmentSnapshot(row) {
+  return JSON.stringify(Object.fromEntries(EMPLOYMENT_FIELDS.map(key => [key, row[key]])));
+}
+
 async function main() {
   const options = parseOptions();
   const inputStat = await fs.stat(options.inputPath);
@@ -100,19 +106,26 @@ async function main() {
 
   let store;
   let rowsRead = 0;
-  let firstHeaders = [];
   let batch = [];
   try {
     store = await ExportRunStore.open({ dbPath: path.join(runDir, "run-store.sqlite") });
     for await (const { lineNumber, row } of iterateStrictLineJsonArrayFile(options.inputPath)) {
+      // The firehose aliases the source. Only detailed slices use employment corrections.
+      const employment = ensureEmploymentType(row);
+      const original = options.writeFullSlices ? employmentSnapshot(row) : null;
+      Object.assign(row, employment);
       rowsRead += 1;
-      if (rowsRead === 1) firstHeaders = Object.keys(row);
-      const rawSlices = getRawSliceNames(row, options.writeFullSlices);
+      // Both profiles publish counts for every slice. Daily stores only top row memberships.
+      const rawSlices = getRawSliceNames(row, true);
       const dedupedSlices = getDedupedSliceNames(row, options.writeFullSlices);
       batch.push({
         sequence: rowsRead,
         rowJson: JSON.stringify(row),
-        memberships: rawSlices.map((sliceName) => toMembership(sliceName, rowsRead, row)),
+        originalEmployment: original && original !== employmentSnapshot(row) ? original : null,
+        memberships: rawSlices.map((sliceName) => ({
+          ...toMembership(sliceName, rowsRead, row),
+          metricsOnly: !options.writeFullSlices && sliceName !== "top",
+        })),
         dedupeKeys: dedupedSlices.map((sliceName) => ({
           sliceName,
           sequence: rowsRead,
@@ -136,7 +149,7 @@ async function main() {
       Status: "PHASE_2_COMPLETE",
       CompletedAt: new Date().toISOString(),
       RowsRead: rowsRead,
-      Headers: firstHeaders,
+      Headers: sliceHeaders,
       Summary: summary,
       DedupeSummary: dedupeSummary,
       FinalRssBytes: process.memoryUsage().rss,

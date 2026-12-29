@@ -1,4 +1,5 @@
 const fs = require("fs/promises");
+const { decodeHtmlEntities } = require("./html-entities");
 
 function cleanText(value) {
   if (value === null || value === undefined) {
@@ -16,6 +17,26 @@ function normalizeTitle(value) {
     .replace(/[!"#$%'()*+,.:;<=>?@[\\\]^`{|}~]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+// The saved batch title remains the source for identity. This value is for release.
+function cleanDisplayTitle(value, { decodeEntities = true } = {}) {
+  let title = cleanText(value);
+  // Preserve nested entities so a second cleanup cannot decode another layer.
+  if (decodeEntities) title = title.replace(/&(?:#(?:\d+|x[0-9a-f]+)|[a-z]+);/gi, (entity, offset, source) => {
+    const decoded = decodeHtmlEntities(entity);
+    if (decoded === "&" && /^(?:#[0-9]+|#x[0-9a-f]+|amp|quot|apos|nbsp|ndash|mdash|lt|gt);/i.test(source.slice(offset + entity.length))) return entity;
+    return decoded;
+  });
+  title = title.replace(/\s+/g, " ").trim();
+  let previous;
+  do {
+    previous = title;
+    title = title.replace(/^\(\d{1,8}\)\s+(?=\S)/, "").replace(/^\[WEBTOON\]\s+/i, "");
+    if (/^\*\*[^*]+\*\*$/.test(title)) title = title.slice(2, -2).trim();
+    else if (/^\*[^*]+\*$/.test(title)) title = title.slice(1, -1).trim();
+  } while (title !== previous);
+  return title;
 }
 
 function getTokenList(normalizedTitle) {
@@ -89,6 +110,7 @@ function toCsvTitleRows(records) {
 }
 
 module.exports = {
+  cleanDisplayTitle,
   getJobTitleSummary,
   normalizeTitle,
   parseJobTitlesMarkdown,

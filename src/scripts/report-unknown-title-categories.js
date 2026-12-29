@@ -14,8 +14,7 @@ function reviewBucket(title) {
   return "MANUAL_REVIEW";
 }
 
-async function main() {
-  const rows = parseCsvRecords(await fs.readFile(inputPath, "utf8")).rows;
+function analyze(rows, generatedAt) {
   const unknown = rows.filter((row) => categorizeTitle(row.Title) === "Unknown").map((row) => ({
     Title: row.Title,
     Company: row.Company,
@@ -29,7 +28,7 @@ async function main() {
     return counts;
   }, {})).map(([ReviewBucket, Rows]) => ({ ReviewBucket, Rows }));
   const report = {
-    GeneratedAt: new Date().toISOString(),
+    GeneratedAt: generatedAt ?? new Date().toISOString(),
     InputRows: rows.length,
     UnknownRows: unknown.length,
     UnknownPercent: rows.length ? Number(((unknown.length / rows.length) * 100).toFixed(2)) : 0,
@@ -52,20 +51,36 @@ async function main() {
     ...unknown.map((row) => `- ${row.Title} — ${row.Company} (${row.ReviewBucket})`),
     "",
   ].join("\n");
-  await ensureDir(reportsDir);
-  await Promise.all([
-    writeJsonFile(path.join(reportsDir, "unknown-title-category-analysis.json"), report),
-    writeTextFile(path.join(reportsDir, "unknown-title-category-analysis.csv"), rowsToCsv(["Title", "Company", "WriterFitScore", "FitTier", "ReviewBucket", "ApplyLink"], unknown)),
-    writeTextFile(path.join(reportsDir, "unknown-title-category-analysis.md"), markdown),
-  ]);
-  console.log(`Unknown title-category analysis: ${unknown.length}/${rows.length} (${report.UnknownPercent}%).`);
+  const csv = rowsToCsv(["Title", "Company", "WriterFitScore", "FitTier", "ReviewBucket", "ApplyLink"], unknown);
+  return { report, csv, markdown };
+}
+
+async function main() {
+  const marked = process.env.PJF_R1BC_CATEGORY === "1" || process.env.PJF_CATEGORY_INVOCATION ||
+    require("node:fs").lstatSync(fromRoot("data/jobs/.cooperative-refresh-pilot.json"), {throwIfNoEntry:false});
+  const writer = marked ? await require("../lib/fixture-category-writer").register() : null;
+  if (!writer) require("../lib/cooperative-operation").assertOperationUse(fromRoot());
+  const bytes = writer ? writer.readInput(inputPath) : await fs.readFile(inputPath);
+  const {report, csv, markdown} = analyze(parseCsvRecords(bytes.toString("utf8")).rows);
+  if (writer) {
+    await writer.publish({json:JSON.stringify(report,null,2)+"\n", csv, md:markdown});
+  } else {
+    await ensureDir(reportsDir);
+    await Promise.all([
+      writeJsonFile(path.join(reportsDir, "unknown-title-category-analysis.json"), report),
+      writeTextFile(path.join(reportsDir, "unknown-title-category-analysis.csv"), csv),
+      writeTextFile(path.join(reportsDir, "unknown-title-category-analysis.md"), markdown),
+    ]);
+  }
+  console.log(`Unknown title-category analysis: ${report.UnknownRows}/${report.InputRows} (${report.UnknownPercent}%).`);
+  if (writer) await writer.finish(report.GeneratedAt);
 }
 
 if (require.main === module) {
   main().catch((error) => {
     console.error(error);
     process.exitCode = 1;
-  });
+  }).finally(() => { if (process.env.PJF_CATEGORY_INVOCATION && process.connected) process.disconnect(); });
 }
 
-module.exports = { main, reviewBucket };
+module.exports = { main, reviewBucket, analyze };

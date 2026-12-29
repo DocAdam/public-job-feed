@@ -1,4 +1,5 @@
-const { fetchJson } = require("../http");
+const { validateBoardPostings } = require("../failure-diagnostics");
+const { fetchFullBoardJson } = require("../http");
 
 function cleanText(value) {
   if (value === null || value === undefined) {
@@ -33,10 +34,18 @@ function getGreenhouseFetchUrl(slug) {
   return `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(slug)}/jobs?content=true`;
 }
 
+function validateGreenhouseResponse(result) {
+  return validateBoardPostings(result, {
+    listKey: "jobs",
+    postingFields: ["title", "absolute_url"],
+    total: result.data?.meta?.total,
+  });
+}
+
 async function fetchGreenhouseBoard(slug) {
   const fetchUrl = getGreenhouseFetchUrl(slug);
-  const result = await fetchJson(fetchUrl);
-  const jobs = result.data && Array.isArray(result.data.jobs) ? result.data.jobs : [];
+  const result = await fetchFullBoardJson(fetchUrl);
+  const jobs = validateGreenhouseResponse(result);
 
   return {
     fetchUrl,
@@ -47,6 +56,7 @@ async function fetchGreenhouseBoard(slug) {
 }
 
 module.exports = {
+  validateGreenhouseResponse,
   fetchGreenhouseBoard,
   getGreenhouseFetchUrl,
   getGreenhouseSlugFromUrl,

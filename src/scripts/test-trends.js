@@ -1,9 +1,9 @@
 const fs = require("fs/promises");
 const path = require("path");
-const { ensureDir, fromRoot, readJsonFile, writeJsonFile } = require("../lib/files");
+const { ensureDir, fromRoot, getTestReportsDir, readJsonFile, writeJsonFile } = require("../lib/files");
 
 const latestTrendDir = fromRoot("data", "jobs", "trends", "latest");
-const reportsDir = fromRoot("data", "jobs", "reports");
+const reportsDir = getTestReportsDir();
 const publicSheetUrl = "https://docs.google.com/spreadsheets/d/1rECWXCGhDKUiB3-LIwEEe1teaPWaGxgSK28AZADFF4g/edit?usp=sharing";
 const rawIsoPattern = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/g;
 const rawSnapshotPattern = /\b\d{8}-\d{4}\b/g;

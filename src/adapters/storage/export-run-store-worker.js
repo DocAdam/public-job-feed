@@ -1,8 +1,11 @@
+const { employmentVariant, mergeEmploymentEvidence, ensureEmploymentType } = require("../../lib/employment-type");
 const { parentPort } = require("worker_threads");
 const Database = require("better-sqlite3");
 const {
   buildSelectionReason,
   compareRows,
+  createDedupeLinker,
+  getStablePostingIdentity,
   summarizeRejectedRows,
 } = require("../exports/export-dedupe");
 
@@ -56,7 +59,8 @@ function initialize({ dbPath }) {
     CREATE TABLE rows (
       id INTEGER PRIMARY KEY,
       source_sequence INTEGER NOT NULL UNIQUE,
-      row_json TEXT NOT NULL
+      row_json TEXT NOT NULL,
+      original_employment TEXT
     );
     CREATE TABLE slice_memberships (
       slice_name TEXT NOT NULL,
@@ -112,11 +116,20 @@ function initialize({ dbPath }) {
       penalty_rows INTEGER NOT NULL DEFAULT 0,
       demoted_rows INTEGER NOT NULL DEFAULT 0
     );
-    CREATE TABLE slice_companies (
+    CREATE TABLE slice_company_values (
       slice_name TEXT NOT NULL,
-      company_key TEXT NOT NULL,
-      PRIMARY KEY (slice_name, company_key)
+      field TEXT NOT NULL,
+      value TEXT NOT NULL,
+      PRIMARY KEY (slice_name, field, value)
     );
+    -- The publisher falls back to names only when the entire slice lacks keys.
+    CREATE VIEW slice_companies AS
+      SELECT slice_name, value AS company_key FROM slice_company_values WHERE field = 'CompanyKey'
+      UNION ALL
+      SELECT n.slice_name, n.value FROM slice_company_values n
+      WHERE n.field = 'Company' AND NOT EXISTS (
+        SELECT 1 FROM slice_company_values k WHERE k.slice_name = n.slice_name AND k.field = 'CompanyKey'
+      );
     CREATE TABLE slice_titles (
       slice_name TEXT NOT NULL,
       normalized_title TEXT NOT NULL,
@@ -143,7 +156,7 @@ function initializeExisting({ dbPath }) {
 
 function insertBatch({ rows, metadata }) {
   assertReady();
-  const insertRow = db.prepare("INSERT INTO rows (source_sequence, row_json) VALUES (?, ?)");
+  const insertRow = db.prepare("INSERT INTO rows (source_sequence, row_json, original_employment) VALUES (?, ?, ?)");
   const insertMembership = db.prepare(
     "INSERT INTO slice_memberships (slice_name, row_id, membership_sequence) VALUES (?, ?, ?)"
   );
@@ -173,7 +186,7 @@ function insertBatch({ rows, metadata }) {
       demoted_rows = demoted_rows + excluded.demoted_rows
   `);
   const insertCompany = db.prepare(
-    "INSERT OR IGNORE INTO slice_companies (slice_name, company_key) VALUES (?, ?)"
+    "INSERT OR IGNORE INTO slice_company_values (slice_name, field, value) VALUES (?, ?, ?)"
   );
   const insertTitle = db.prepare(
     "INSERT OR IGNORE INTO slice_titles (slice_name, normalized_title) VALUES (?, ?)"
@@ -184,9 +197,9 @@ function insertBatch({ rows, metadata }) {
 
   db.transaction(() => {
     for (const item of rows) {
-      const result = insertRow.run(item.sequence, item.rowJson);
+      const result = insertRow.run(item.sequence, item.rowJson, item.originalEmployment ?? null);
       for (const membership of item.memberships) {
-        insertMembership.run(membership.sliceName, result.lastInsertRowid, membership.sequence);
+        if (!membership.metricsOnly) insertMembership.run(membership.sliceName, result.lastInsertRowid, membership.sequence);
         updateMetrics.run(
           membership.sliceName,
           1,
@@ -202,7 +215,8 @@ function insertBatch({ rows, metadata }) {
           membership.metrics.penalty || 0,
           membership.metrics.demoted || 0
         );
-        if (membership.companyKey) insertCompany.run(membership.sliceName, membership.companyKey);
+        if (membership.companyKey) insertCompany.run(membership.sliceName, "CompanyKey", membership.companyKey);
+        else if (membership.companyName) insertCompany.run(membership.sliceName, "Company", membership.companyName);
         if (membership.normalizedTitle) insertTitle.run(membership.sliceName, membership.normalizedTitle);
       }
       for (const dedupe of item.dedupeKeys) {
@@ -252,14 +266,25 @@ function resolveDedupe() {
       "SELECT COALESCE(MAX(row_id), 0) AS maxId, COUNT(*) AS count FROM dedupe_memberships WHERE slice_name = ?"
     ).get(sliceName);
     const parent = new Int32Array(maxId + 1);
+    const variants = new Map();
+    const identities = new Map();
+    for (const item of db.prepare("SELECT m.row_id, r.row_json FROM dedupe_memberships m JOIN rows r ON r.id=m.row_id WHERE m.slice_name=?").iterate(sliceName)) {
+      const row = JSON.parse(item.row_json);
+      variants.set(item.row_id, employmentVariant(row));
+      const identity = getStablePostingIdentity(row);
+      if (identity) identities.set(item.row_id, identity);
+    }
     const size = new Int32Array(maxId + 1);
-    const membershipSequence = new Int32Array(maxId + 1);
-    const maximumSequence = new Int32Array(maxId + 1);
-    for (const { row_id: rowId, membership_sequence: sequence } of db.prepare(
-      "SELECT row_id, membership_sequence FROM dedupe_memberships WHERE slice_name = ?"
+    // DuplicateGroupKey is the last zero-based index in the filtered slice.
+    // Keep source sequences intact for selection and tie breaking.
+    const sliceIndex = new Int32Array(maxId + 1);
+    const lastIndex = new Int32Array(maxId + 1);
+    let index = 0;
+    for (const { row_id: rowId } of db.prepare(
+      "SELECT row_id FROM dedupe_memberships WHERE slice_name = ? ORDER BY membership_sequence"
     ).iterate(sliceName)) {
       parent[rowId] = rowId;
-      membershipSequence[rowId] = sequence;
+      sliceIndex[rowId] = index++;
     }
     const find = (value) => {
       let root = value;
@@ -271,40 +296,41 @@ function resolveDedupe() {
       }
       return root;
     };
+    const linkKey = createDedupeLinker(find, (left, right) => { parent[right] = left; }, variants, identities);
     let key = "";
-    let anchor = 0;
+    let members = [];
     for (const entry of db.prepare(
       "SELECT dedupe_key, row_id FROM dedupe_keys WHERE slice_name = ? ORDER BY dedupe_key, row_id"
     ).iterate(sliceName)) {
       if (entry.dedupe_key !== key) {
+        linkKey(key, members);
         key = entry.dedupe_key;
-        anchor = entry.row_id;
-      } else {
-        const left = find(anchor);
-        const right = find(entry.row_id);
-        if (left !== right) parent[right] = left;
+        members = [];
       }
+      members.push(entry.row_id);
     }
+    linkKey(key, members);
     for (let rowId = 1; rowId <= maxId; rowId += 1) {
       if (parent[rowId] === 0) continue;
       const root = find(rowId);
       size[root] += 1;
-      maximumSequence[root] = Math.max(maximumSequence[root], membershipSequence[rowId]);
+      lastIndex[root] = Math.max(lastIndex[root], sliceIndex[rowId]);
     }
 
     db.transaction(() => {
       for (let rowId = 1; rowId <= maxId; rowId += 1) {
         if (parent[rowId] === 0) continue;
         const root = find(rowId);
-        insertComponent.run(sliceName, rowId, maximumSequence[root] - 1, size[root]);
+        insertComponent.run(sliceName, rowId, lastIndex[root], size[root]);
       }
     })();
 
     let currentComponent = null;
     let selected;
+    let employmentRows = [];
     let selectedWrites = 0;
     const persistSelected = (candidate) => {
-      const output = { ...candidate.row, DedupeSelected: true, DedupeSelectionReason: buildSelectionReason(candidate.row, candidate.groupSize), DedupeGroupSize: candidate.groupSize };
+      const output = { ...candidate.row, ...mergeEmploymentEvidence(employmentRows), DedupeSelected: true, DedupeSelectionReason: buildSelectionReason(candidate.row, candidate.groupSize), DedupeGroupSize: candidate.groupSize };
       insertSelected.run(sliceName, candidate.rowId, candidate.membershipSequence, candidate.groupSize, JSON.stringify(output));
       selectedWrites += 1;
       if (selectedWrites % 10000 === 0) {
@@ -324,9 +350,11 @@ function resolveDedupe() {
       if (currentComponent !== null && entry.component_id !== currentComponent) {
         persistSelected(selected);
         selected = undefined;
+        employmentRows = [];
       }
       currentComponent = entry.component_id;
       const candidate = { row: JSON.parse(entry.row_json), rowId: entry.row_id, membershipSequence: entry.membership_sequence, groupSize: entry.group_size };
+      employmentRows.push(ensureEmploymentType(candidate.row));
       if (!selected || compareRows(candidate.row, selected.row) < 0) selected = candidate;
     }
     if (selected) {
@@ -372,12 +400,13 @@ function resolveDedupe() {
     writeDb.exec("COMMIT");
     results.push({ sliceName, inputRows: count, outputRows: db.prepare("SELECT COUNT(*) AS count FROM selected_rows WHERE slice_name = ?").get(sliceName).count });
   }
+  writeDb.exec("INSERT OR REPLACE INTO run_metadata (key, value) VALUES ('decisionIndex', 'slice-v1')");
   return results;
 }
 
 function recomputeDedupe() {
   assertReady();
-  writeDb.exec("DELETE FROM dedupe_decisions; DELETE FROM selected_rows; DELETE FROM dedupe_components;");
+  writeDb.exec("DELETE FROM run_metadata WHERE key = 'decisionIndex'; DELETE FROM dedupe_decisions; DELETE FROM selected_rows; DELETE FROM dedupe_components;");
   return resolveDedupe();
 }
 

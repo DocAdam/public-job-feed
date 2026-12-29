@@ -1,3 +1,5 @@
+const outbound = require("./outbound-http");
+const { safeUrl } = require("./failure-diagnostics");
 const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
@@ -9,7 +11,7 @@ function parseCatalogText(text, label = "catalog") {
   try {
     rows = JSON.parse(text);
   } catch (error) {
-    throw new Error(`${label} is not valid JSON: ${error.message}`);
+    throw new Error(`${label} is not valid JSON`);
   }
 
   if (!Array.isArray(rows)) {
@@ -47,6 +49,8 @@ async function readExistingCatalog(filePath, label) {
 }
 
 async function fetchCatalog(source, previous, options) {
+  const fetchSource = options.fetchImpl || outbound.request;
+  const policy = { allowedHost: "raw.githubusercontent.com", maxBytes: 64 * outbound.MiB, timeoutMs: options.timeoutMs };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
   const previousManifest = options.previousManifest || {};
@@ -63,10 +67,10 @@ async function fetchCatalog(source, previous, options) {
   }
 
   try {
-    let response = await options.fetchImpl(source.url, { headers, signal: controller.signal });
+    let response = await fetchSource(source.url, { ...policy, headers, signal: controller.signal });
 
     if (response.status === 304 && previous.count === 0) {
-      response = await options.fetchImpl(source.url, {
+      response = await fetchSource(source.url, { ...policy,
         headers: { accept: "application/json", "user-agent": headers["user-agent"] },
         signal: controller.signal,
       });
@@ -114,6 +118,7 @@ async function fetchCatalog(source, previous, options) {
 }
 
 async function refreshCatalogSources(options) {
+  require('./catalog-cooperative-pilot').assertCatalogWrite();
   const startedAt = new Date().toISOString();
   const previousManifest = (await readJsonIfExists(options.manifestPath, {})) || {};
   const previousByAts = new Map(
@@ -134,12 +139,13 @@ async function refreshCatalogSources(options) {
       });
 
       if (result.text) {
-        await writeTextFile(outputPath, result.text);
+        try { require('./catalog-cooperative-pilot').assertCatalogWrite(); await writeTextFile(outputPath, result.text); }
+        catch (error) { error.catalogWriteFailure = true; throw error; }
       }
 
       return {
         ATS: source.ats,
-        URL: source.url,
+        URL: safeUrl(source.url),
         RawFile: source.filename,
         Status: result.status,
         Usable: true,
@@ -154,9 +160,10 @@ async function refreshCatalogSources(options) {
         Error: "",
       };
     } catch (error) {
+      if (error.catalogWriteFailure) throw error;
       return {
         ATS: source.ats,
-        URL: source.url,
+        URL: safeUrl(source.url),
         RawFile: source.filename,
         Status: previous.count > 0 ? "fallback" : "failed",
         Usable: previous.count > 0,
@@ -172,7 +179,11 @@ async function refreshCatalogSources(options) {
     }
   });
 
-  const sources = await Promise.all(work);
+  // Wait for every concurrent source, including writers, before reporting an error.
+  const settled = await Promise.allSettled(work);
+  const failedWrite = settled.find(result => result.status === "rejected");
+  if (failedWrite) throw failedWrite.reason;
+  const sources = settled.map(result => result.value);
   const unusable = sources.filter((row) => !row.Usable);
   const fallback = sources.filter((row) => row.Status === "fallback");
   const completedAt = new Date().toISOString();
@@ -191,14 +202,19 @@ async function refreshCatalogSources(options) {
     PipelineCompletedAt: previousManifest.PipelineCompletedAt || "",
   };
 
+  require('./catalog-cooperative-pilot').assertCatalogWrite();
   await writeJsonFile(options.manifestPath, manifest);
 
   if (unusable.length > 0) {
-    throw new Error(`Catalog refresh has ${unusable.length} unusable source(s): ${unusable.map((row) => row.ATS).join(", ")}`);
+    const error = new Error(`Catalog refresh has ${unusable.length} unusable source(s): ${unusable.map((row) => row.ATS).join(", ")}`);
+    error.code = "CATALOG_SOURCES_UNUSABLE";
+    throw error;
   }
 
   if (options.strict && fallback.length > 0) {
-    throw new Error(`Catalog refresh used fallback data for: ${fallback.map((row) => row.ATS).join(", ")}`);
+    const error = new Error(`Catalog refresh used fallback data for: ${fallback.map((row) => row.ATS).join(", ")}`);
+    error.code = "CATALOG_SOURCES_UNUSABLE";
+    throw error;
   }
 
   return manifest;

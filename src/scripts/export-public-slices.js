@@ -1,6 +1,10 @@
+const perf = require("../lib/run-performance");
+const { ensureEmploymentType } = require("../lib/employment-type");
+const { sliceHeaders, dedupedHeaders, demotedHighScoreHeaders } = require("../lib/job-export");
 const fs = require("fs/promises");
 const path = require("path");
 const { rowsToCsv, writeLargeCsvFile } = require("../lib/csv");
+const { replaceWithRelativeSymlink } = require("../lib/replace-relative-symlink");
 const { selectDedupedRows } = require("../lib/dedupe-select");
 const {
   ensureDir,
@@ -11,11 +15,7 @@ const {
   writeLargeJsonArrayFile,
 } = require("../lib/files");
 const { normalizeTitle } = require("../lib/job-titles");
-
-const inputPath = fromRoot("data", "jobs", "public", "public-job-feed-latest.json");
-const publicDir = fromRoot("data", "jobs", "public");
-const slicesDir = path.join(publicDir, "slices");
-const dedupedSlicesDir = path.join(slicesDir, "deduped");
+const { isUsRemote } = require("../lib/work-arrangement");
 
 const summaryHeaders = [
   "SliceName",
@@ -59,23 +59,6 @@ const dedupeDecisionHeaders = [
   "RejectedRowsSummary",
 ];
 
-const demotedHighScoreHeaders = [
-  "Title",
-  "Company",
-  "Location",
-  "URL",
-  "WriterFitBaseScore",
-  "WriterFitScore",
-  "WriterFitTier",
-  "WriterFitPenaltySignals",
-  "WriterFitDemotionReason",
-  "WriterFitGuardrailApplied",
-  "WriterFitReasons",
-  "TitleDomainSignal",
-  "TitleReviewBucket",
-  "RemoteStatus",
-];
-
 function getArgValue(name, fallback) {
   const index = process.argv.indexOf(name);
   if (index === -1 || index + 1 >= process.argv.length) {
@@ -86,6 +69,8 @@ function getArgValue(name, fallback) {
 }
 
 function parseOptions() {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 2 || args[0] !== "--profile")) throw new Error("Use --profile daily or full for current slices. Use jobs:merge-batches for saved inputs.");
   const profile = String(getArgValue("--profile", "full")).trim().toLowerCase();
   if (!["daily", "full"].includes(profile)) {
     throw new Error(`Unsupported --profile value: ${profile}. Use daily or full.`);
@@ -106,6 +91,17 @@ async function fileExists(filePath) {
   }
 }
 
+async function writeFirehoseAliases(publicDir, slicesDir) {
+  await replaceWithRelativeSymlink(
+    path.join(slicesDir, "public-job-feed-firehose.csv"),
+    path.join(publicDir, "public-job-feed-latest.csv")
+  );
+  await replaceWithRelativeSymlink(
+    path.join(slicesDir, "public-job-feed-firehose.json"),
+    path.join(publicDir, "public-job-feed-latest.json")
+  );
+}
+
 function isTrue(value) {
   return value === true || String(value).toUpperCase() === "TRUE";
 }
@@ -119,10 +115,6 @@ function isWriterFocus(row) {
 
 function isStrongMatch(row) {
   return ["A", "B"].includes(row.WriterFitTier) || row.TitleReviewBucket === "STRONG_MATCH";
-}
-
-function isRemoteUsLikely(row) {
-  return isTrue(row.USRemoteEligible) && row.RemoteStatus === "Remote";
 }
 
 function sortTopRows(rows) {
@@ -174,7 +166,7 @@ function createSummaryRow(sliceName, rows, generatedAt) {
     WriterFitBCount: rows.filter((row) => row.WriterFitTier === "B").length,
     WriterFitCCount: rows.filter((row) => row.WriterFitTier === "C").length,
     RemoteCount: rows.filter((row) => row.RemoteStatus === "Remote").length,
-    USRemoteEligibleTrueCount: rows.filter((row) => isTrue(row.USRemoteEligible)).length,
+    USRemoteEligibleTrueCount: rows.filter(isUsRemote).length,
     SalaryDetectedCount: rows.filter((row) => isTrue(row.SalaryDetected)).length,
     ReviewCount: rows.filter((row) => row.ExportQualityFlag === "REVIEW").length,
     DuplicateCount: rows.filter((row) => isTrue(row.PossibleDuplicate) || isTrue(row.CrossATSDuplicate)).length,
@@ -214,12 +206,12 @@ function getSlices(rows) {
     {
       name: "remote-us-likely",
       baseName: "public-job-feed-remote-us-likely",
-      rows: rows.filter(isRemoteUsLikely),
+      rows: rows.filter(isUsRemote),
     },
     {
       name: "remote-writer-focus",
       baseName: "public-job-feed-remote-writer-focus",
-      rows: rows.filter((row) => isRemoteUsLikely(row) && isWriterFocus(row)),
+      rows: rows.filter((row) => isUsRemote(row) && isWriterFocus(row)),
     },
     {
       name: "salary-detected",
@@ -314,24 +306,21 @@ function getDemotedHighScoreRows(rows) {
     );
 }
 
-async function main() {
-  const options = parseOptions();
-
-  if (!(await fileExists(inputPath))) {
-    console.log("Public latest feed is missing.");
-    console.log(`Expected: ${inputPath}`);
-    console.log("Run:");
-    console.log("  npm run jobs:merge-batches -- --ats all --output-name public-feed-merged-test");
-    return;
-  }
-
+async function exportPublicSlices(publicDir, options, generatedAt, expectedRows) {
+  require('../lib/board-cooperative-pilot').assertReleaseChildWrite('slices', publicDir);
+  const inputPath = path.join(publicDir, "public-job-feed-latest.json");
+  const slicesDir = path.join(publicDir, "slices");
+  const dedupedSlicesDir = path.join(slicesDir, "deduped");
+  if (!(await fileExists(inputPath))) throw new Error("Missing current feed. Run jobs:public-release: " + inputPath);
   console.log(`Reading latest public feed: ${inputPath}`);
   console.log(`Export profile: ${options.profile}`);
-  const rows = await readLargeJsonArrayFile(inputPath);
+  let rows = await readLargeJsonArrayFile(inputPath, { expectedRows });
+  rows = perf.measure("shortlist.normalizeEmployment", () => rows.map(row => ({ ...row, ...ensureEmploymentType(row) })),
+    { RecordsConsumed: rows.length }, result => ({ RecordsNormalized: result.length }));
   console.log(`Rows loaded: ${rows.length}`);
-  const headers = Object.keys(rows[0] || {});
-  const dedupedHeaders = [...headers, "DedupeSelected", "DedupeSelectionReason", "DedupeGroupSize"];
-  const generatedAt = new Date().toISOString();
+  // Optional location metadata remains in canonical JSON/CSV, without adding
+  // columns to the established detailed Sheet upload.
+  const headers = sliceHeaders;
   const slices = getSlices(rows);
   const demotedHighScoreRows = getDemotedHighScoreRows(rows);
   const strongMatchRows = sortTopRows(slices.find((slice) => slice.name === "strong-matches").rows);
@@ -345,6 +334,10 @@ async function main() {
   if (options.writeFullSlices) {
     for (const slice of slices) {
       console.log(`Writing slice ${slice.name}: ${slice.rows.length} rows`);
+      if (slice.name === "firehose") {
+        await writeFirehoseAliases(publicDir, slicesDir);
+        continue;
+      }
       await writeRows(slicesDir, slice.baseName, headers, slice.rows);
     }
   } else {
@@ -363,7 +356,8 @@ async function main() {
 
   const dedupedOutputs = [];
   for (const slice of dedupedSliceInputs) {
-    const deduped = selectDedupedRows(slice.rows, slice.name);
+    const deduped = perf.measure("shortlist.deduplicate", () => selectDedupedRows(slice.rows, slice.name),
+      { Slice: slice.name, RecordsConsumed: slice.rows.length }, result => ({ RecordsEmitted: result.rows.length, RecordsRemoved: result.summary.RemovedDuplicateRows }));
     const dedupedRows = slice.sortTop ? sortTopRows(deduped.rows) : deduped.rows;
     const summary = {
       ...deduped.summary,
@@ -427,10 +421,16 @@ async function main() {
   console.log(slicesDir);
 }
 
-main().catch((error) => {
+if (require.main === module) Promise.resolve().then(() => {
+  require('../lib/board-cooperative-pilot').assertReleaseChildWrite('slices', fromRoot('data/jobs/public'));
+  return require("../lib/feed-refresh-lock").withRefreshLock(fromRoot(), () =>
+    exportPublicSlices(fromRoot("data/jobs/public"), parseOptions(), new Date().toISOString()), process.env.FEED_REFRESH_TOKEN);
+}).catch((error) => {
   if (error instanceof RangeError || /invalid string length/i.test(error.message || "")) {
     console.error("Large file operation failed. Use streaming support for large exports.");
   }
   console.error(error);
   process.exitCode = 1;
 });
+
+module.exports = { getSlices, exportPublicSlices, sliceHeaders };

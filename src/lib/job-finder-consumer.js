@@ -1,10 +1,22 @@
 const { selectDedupedRows } = require("./dedupe-select");
-const { normalizeTitle } = require("./job-titles");
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs/promises");
+const perf = require("./run-performance");
+const { iterateLargeJsonArrayFile } = require("./files");
+const { normalizeTitle, parseJobTitlesMarkdown } = require("./job-titles");
+const { resolveCompanyDisplayName } = require("./company-display-name");
+const { reviewCandidateWorkArrangement } = require("./work-arrangement");
 
 const schemaVersion = 1;
 
-function normalizeVariant(value) {
-  return normalizeTitle(value)
+function normalizeAvailableTitle(value) {
+  try { return normalizeTitle(value); }
+  catch { return ""; }
+}
+
+function normalizeVariant(normalizedTitle) {
+  return normalizedTitle
     .split(" ")
     .map((token) => {
       if (token === "sr") return "senior";
@@ -14,27 +26,39 @@ function normalizeVariant(value) {
     .join(" ");
 }
 
-function matchPersonalTitle(title, records = []) {
-  const normalizedTitle = normalizeTitle(title);
-  const variantTitle = normalizeVariant(title);
+function prepareTitleRecords(records) {
+  return (Array.isArray(records) ? records : [])
+    .filter((record) => record && typeof record === "object")
+    .map((record) => {
+      const original = { Title: record.Title, Category: record.Category };
+      const title = normalizeAvailableTitle(original.Title);
+      return { original, title, variant: normalizeVariant(title) };
+    });
+}
+
+function matchPreparedTitle(title, records) {
+  const normalizedTitle = normalizeAvailableTitle(title);
   if (!normalizedTitle) return null;
+  const variantTitle = normalizeVariant(normalizedTitle);
 
-  const exact = records.find((record) => normalizeTitle(record.Title) === normalizedTitle);
-  if (exact) return matchFor(exact, "exact", "exact normalized title match");
+  const exact = records.find((record) => record.title === normalizedTitle);
+  if (exact) return matchFor(exact.original, "exact", "exact normalized title match");
 
-  const variant = records.find((record) => normalizeVariant(record.Title) === variantTitle);
-  if (variant) return matchFor(variant, "variant", "Sr/Senior or Tech/Technical title variant match");
+  const variant = records.find((record) => record.variant === variantTitle);
+  if (variant) return matchFor(variant.original, "variant", "Sr/Senior or Tech/Technical title variant match");
 
   const contained = records
-    .filter((record) => {
-      const watchTitle = normalizeVariant(record.Title);
-      return containsPhrase(variantTitle, watchTitle) && !isContainedTitleCollision(variantTitle, watchTitle);
-    })
-    .sort((left, right) => normalizeVariant(right.Title).length - normalizeVariant(left.Title).length)[0];
+    .filter((record) => containsPhrase(variantTitle, record.variant) &&
+      !isContainedTitleCollision(variantTitle, record.variant))
+    .sort((left, right) => right.variant.length - left.variant.length)[0];
 
   return contained
-    ? matchFor(contained, "contains", "watchlist title phrase contained in posting title")
+    ? matchFor(contained.original, "contains", "watchlist title phrase contained in posting title")
     : null;
+}
+
+function matchPersonalTitle(title, records = []) {
+  return matchPreparedTitle(title, prepareTitleRecords(records));
 }
 
 function selectJobFinderConsumerRows(rows = [], titleRecords = []) {
@@ -45,23 +69,25 @@ function selectJobFinderConsumerRows(rows = [], titleRecords = []) {
 
 function createJobFinderConsumerSelector(titleRecords = []) {
   const matched = [];
+  const preparedTitles = prepareTitleRecords(titleRecords);
   let scannedRows = 0;
   let titleMatchCount = 0;
   let excludedWorkArrangementCount = 0;
 
   function add(row) {
     scannedRows += 1;
-    const titleMatch = matchPersonalTitle(row.Title, titleRecords);
+    const titleMatch = matchPreparedTitle(row.Title, preparedTitles);
     if (!titleMatch) return;
     titleMatchCount += 1;
 
-    if (!["Remote", "Unknown"].includes(String(row.RemoteStatus || ""))) {
+    const candidate = reviewCandidateWorkArrangement(row);
+    if (!candidate) {
       excludedWorkArrangementCount += 1;
       return;
     }
 
     matched.push({
-      ...row,
+      ...candidate,
       ConsumerTitleMatchType: titleMatch.matchType,
       ConsumerTitleMatchCategory: titleMatch.category,
       ConsumerMatchedTitle: titleMatch.label,
@@ -87,12 +113,52 @@ function createJobFinderConsumerSelector(titleRecords = []) {
   return { add, finish };
 }
 
+// Read only the supplied files. The source paths identify the producer even
+// when a verified reader replays a frozen copy of the feed and title policy.
+async function buildJobFinderConsumer({
+  inputPath, titlesPath, feedSummary, feedFile = inputPath, titleFile = titlesPath,
+  retained, expectedFeedHash, onProgress,
+}) {
+  const { titleText, titleRecords, selector } = await perf.measure("consumer.titlePolicy", async () => {
+    const titleText = await fs.readFile(titleFile, "utf8");
+    const titleRecords = parseJobTitlesMarkdown(titleText);
+    return { titleText, titleRecords, selector: createJobFinderConsumerSelector(titleRecords) };
+  });
+  const digest = expectedFeedHash === undefined ? undefined : crypto.createHash("sha256");
+  let scannedRows = 0;
+  for await (const row of iterateLargeJsonArrayFile(feedFile, { expectedRows: feedSummary?.TotalRows, digest })) {
+    selector.add(row);
+    if (++scannedRows % 50000 === 0) onProgress?.(scannedRows);
+  }
+  if (digest) assert.equal(digest.digest("hex"), expectedFeedHash, "Feed changed during consumer replay");
+  const selected = perf.measure("consumer.deduplicate", () => selector.finish(), {}, value => ({ ...value.summary }));
+  const replay = retained !== undefined;
+  const payload = {
+    schemaVersion,
+    generatedAt: replay ? retained.generatedAt : new Date().toISOString(),
+    source: {
+      name: "public-job-feed",
+      feedGeneratedAt: feedSummary?.GeneratedAt || null,
+      inputPath,
+      titlePolicyPath: titlesPath,
+      titlePolicySha256: crypto.createHash("sha256").update(titleText).digest("hex"),
+      titleCount: titleRecords.length,
+    },
+    summary: selected.summary,
+    jobs: selected.jobs,
+  };
+  if (replay) {
+    assert.deepEqual(JSON.parse(JSON.stringify(payload)), retained, "Export differs from accepted output");
+  }
+  return payload;
+}
+
 function toConsumerJob(row) {
   return {
     sourceId: `public-job-feed:${clean(row.ATS)}:${clean(row.CatalogSlug || row.CompanyKey)}`.toLowerCase(),
     source: "Public Job Feed",
     ats: clean(row.ATS).toLowerCase(),
-    company: clean(row.Company),
+    company: resolveCompanyDisplayName(row),
     title: clean(row.Title),
     location: clean(row.Location),
     description: clean(row.Description),
@@ -163,6 +229,7 @@ function clean(value) {
 }
 
 module.exports = {
+  buildJobFinderConsumer,
   createJobFinderConsumerSelector,
   matchPersonalTitle,
   schemaVersion,

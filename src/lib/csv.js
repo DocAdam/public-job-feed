@@ -1,6 +1,13 @@
+const perf = require("./run-performance");
 const nodeFs = require("fs");
 const fs = require("fs/promises");
 const path = require("path");
+
+// Keep CSV serialization independent of extraction. Old packages need no new fields.
+function serializeEmploymentValue(column, value) {
+  if (column === "LocationMetadata" && value && typeof value === "object") return JSON.stringify(value);
+  return ["EmploymentTerms", "EmploymentTypeEvidence"].includes(column) && Array.isArray(value) ? JSON.stringify(value) : value;
+}
 
 function escapeCsvValue(value) {
   if (value === null || value === undefined) {
@@ -20,7 +27,7 @@ function escapeCsvValue(value) {
 function rowsToCsv(headers, rows) {
   const lines = [
     headers.map(escapeCsvValue).join(","),
-    ...rows.map((row) => headers.map((header) => escapeCsvValue(row[header])).join(",")),
+    ...rows.map((row) => headers.map((header) => escapeCsvValue(serializeEmploymentValue(header, row[header]))).join(",")),
   ];
 
   return `${lines.join("\n")}\n`;
@@ -100,7 +107,8 @@ function makeUniqueHeaders(headers) {
   });
 }
 
-function writeStreamChunk(stream, chunk) {
+function writeStreamChunk(stream, chunk, digest) {
+  digest?.update(chunk);
   return new Promise((resolve, reject) => {
     function onError(error) {
       reject(error);
@@ -125,7 +133,7 @@ async function closeStream(stream) {
   });
 }
 
-async function writeLargeCsvFile(filePath, rows, columns, getValue = (row, column) => row[column]) {
+async function writeLargeCsvFile(filePath, rows, columns, getValue = (row, column) => row[column], digest) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
 
   const tempPath = path.join(
@@ -133,17 +141,21 @@ async function writeLargeCsvFile(filePath, rows, columns, getValue = (row, colum
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`
   );
   const stream = nodeFs.createWriteStream(tempPath, { encoding: "utf8" });
+  const endWrite = /^public-job-feed-latest\.(csv|json)$/.test(path.basename(filePath))
+    ? perf.begin("canonical.serialize", { File: filePath, RecordsConsumed: rows.length }) : null;
 
   try {
-    await writeStreamChunk(stream, `${columns.map(escapeCsvValue).join(",")}\n`);
+    await writeStreamChunk(stream, `${columns.map(escapeCsvValue).join(",")}\n`, digest);
 
     for (const row of rows) {
-      await writeStreamChunk(stream, `${columns.map((column) => escapeCsvValue(getValue(row, column))).join(",")}\n`);
+      await writeStreamChunk(stream, `${columns.map((column) => escapeCsvValue(serializeEmploymentValue(column, getValue(row, column)))).join(",")}\n`, digest);
     }
 
     await closeStream(stream);
     await fs.rename(tempPath, filePath);
+    endWrite?.("complete", () => ({ BytesSerialized: stream.bytesWritten, RecordsEmitted: rows.length, TemporaryFilesRenamed: 1 }));
   } catch (error) {
+    endWrite?.("failed", () => ({ BytesWrittenBeforeFailure: stream.bytesWritten }));
     stream.destroy();
     await fs.rm(tempPath, { force: true });
     throw error;
@@ -151,6 +163,7 @@ async function writeLargeCsvFile(filePath, rows, columns, getValue = (row, colum
 }
 
 module.exports = {
+  serializeEmploymentValue,
   escapeCsvValue,
   parseCsvRecords,
   rowsToCsv,

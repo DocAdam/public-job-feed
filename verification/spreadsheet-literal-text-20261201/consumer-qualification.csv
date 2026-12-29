@@ -1,0 +1,5 @@
+Title,Company,Location,Apply Link,Additional Apply Links,Writer Fit Score,Fit Tier,Why It Matched,Role Type,Work Arrangement,Salary,Posted Date,Age (Days),Last Checked,Source,Employment Type,Apply
+"'=1+1, ""Résumé""
+Second line",'@Example,' 	-1+1,https://example.test/literal,,-7,A,Documentation/docs signal,Adjacent / Transferable,Hybrid,'+1+1,2026-07-17,3,2026-07-20 12:00 UTC,greenhouse,Not stated,"=HYPERLINK(""https://example.test/literal"",""Apply"")"
+Grouped writer,Example,Multiple locations (2 postings): =2+2; Zürich,https://example.test/group,https://example.test/alternate,80,A,Technical writing/content match,Technical Writing,Remote,,2026-07-18,2,2026-07-20 12:00 UTC,greenhouse,Full-time,"=HYPERLINK(""https://example.test/group"",""Apply"")"
+'00123,Example,''Original apostrophe,https://example.test/ordinary,,0,B,High writer-fit score,Adjacent / Transferable,Onsite,,2026-07-19,1,2026-07-20 12:00 UTC,greenhouse,Not stated,"=HYPERLINK(""https://example.test/ordinary"",""Apply"")"

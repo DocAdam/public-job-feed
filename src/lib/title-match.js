@@ -127,12 +127,10 @@ function getReasonForCandidate(candidate) {
   return "Strong token overlap candidate";
 }
 
-function scoreCandidate(jobTitle, record) {
-  const normalizedJobTitle = normalizeTitle(jobTitle);
+function scoreCandidate(preparedTitle, record) {
+  const { normalizedJobTitle, jobTokens, jobClasses } = preparedTitle;
   const normalizedWatchTitle = cleanText(record.NormalizedTitle) || normalizeTitle(record.Title);
-  const jobTokens = getTokens(jobTitle);
   const watchTokens = Array.isArray(record.TokenList) ? record.TokenList : getTokens(normalizedWatchTitle);
-  const jobClasses = classifyTokens(jobTokens);
   const watchClasses = classifyTokens(watchTokens);
   const sharedStrongTokens = getIntersection(jobClasses.strong, watchClasses.strong);
   const sharedWeakTokens = getIntersection(jobClasses.weak, watchClasses.weak);
@@ -203,9 +201,15 @@ function compareCandidates(left, right) {
 
 function getBestTitleCandidate(jobTitle, titleRecords) {
   let bestCandidate = null;
+  let preparedTitle;
 
   for (const record of titleRecords) {
-    const candidate = scoreCandidate(jobTitle, record);
+    if (!preparedTitle) {
+      const normalizedJobTitle = normalizeTitle(jobTitle);
+      const jobTokens = unique(normalizedJobTitle.split(" ").filter(Boolean));
+      preparedTitle = { normalizedJobTitle, jobTokens, jobClasses: classifyTokens(jobTokens) };
+    }
+    const candidate = scoreCandidate(preparedTitle, record);
     bestCandidate = compareCandidates(bestCandidate, candidate);
   }
 
