@@ -6,6 +6,7 @@ const {
   buildSubstackFullReport,
   displayCompanyName,
   locationRegions,
+  renderJobs,
   canonicalJobKey,
   compareReportRows,
 } = require("../lib/substack-full-report");
@@ -155,7 +156,70 @@ function testWorkdayContinuity() {
   assert.deepEqual(compareReportRows([collision], [before]), { added: [collision], removed: [before] });
 }
 
+function testLocationGroups() {
+  const { buildSubstackMarkdown } = require("../lib/all-remote-daily-report");
+  function reports(titles, locations) {
+    const currentRows = titles.map((Title, index) => ({
+      Title, Company: "Example", Location: locations[index],
+      "Apply Link": "https://example.test/" + index, "Work Arrangement": "Remote",
+    }));
+    const before = structuredClone(currentRows);
+    const input = { generatedAt: "2026-10-01T12:00:00Z", currentRows };
+    const full = buildSubstackFullReport(input);
+    const remote = buildSubstackMarkdown(input);
+    assert.deepEqual(currentRows, before);
+    assert.ok(full.includes("2 current jobs · 2 remote"));
+    assert.ok(remote.includes("2 unique remote jobs"));
+    return [full, remote];
+  }
+
+  function separate(titles, locations) {
+    for (const markdown of reports(titles, locations)) {
+      assert.ok(!/multiple locations|multiple languages|multiple countries/i.test(markdown), JSON.stringify({ titles, locations }));
+      titles.forEach((title, i) => assert.ok(markdown.includes("[" + title + "](https://example.test/" + i + ")")));
+    }
+  }
+
+  for (const locations of [["", "US"], ["Unspecified", "US"], ["US; +2 more", "Canada"]]) {
+    const rows = locations.map((Location, i) => ({ ...row("Writer", "https://example.test/" + i), Location }));
+    assert.equal(renderJobs(rows).length, 2);
+  }
+
+  const writers = (...labels) => labels.map(label => "Content Writer - " + label + " - Remote");
+  separate(writers("API", "SDK"), ["United States", "United States"]);
+  separate(writers("API-Docs", "SDK-Docs"), ["US", "US"]);
+  separate(writers("API", "SDK"), ["Canada", "Germany"]);
+  separate(writers("Amharic", "API"), ["Ethiopia", "Canada"]);
+  separate(writers("Amharic", "Urdu"), ["US", "United States"]);
+  separate(writers("Amharic", "Amharic"), ["Ethiopia", "Pakistan"]);
+  for (const markdown of reports(writers("Amharic", "Urdu"), ["Ethiopia | US", "India | Pakistan | US"])) {
+    assert.ok(markdown.includes("Remote Content Writers — multiple languages"));
+    assert.ok(markdown.includes("Multiple countries and languages"));
+  }
+
+  const skills = ["Technical Writer (API)", "Technical Writer (SDK)"];
+  separate(skills, ["US", "US"]);
+  separate(["Remote Writer - API", "Remote Writer - SDK"], ["US", "US"]);
+  separate(skills, ["Canada", "Germany"]);
+  separate(["Technical Writer", "Technical Writer"], ["US", "United States"]);
+  separate(["Writer (France)", "Writer (Germany)"], ["Canada", "Germany"]);
+  separate(["Writer (API, Canada)", "Writer (SDK, Germany)"], ["Canada", "Germany"]);
+  separate(["Writer", "Writer"], ["Chicago, IL, US", "United States"]);
+
+  for (const [titles, locations] of [
+    [["Writer (Chicago)", "Writer (Boston)"], ["Chicago, IL, US", "Boston, MA, US"]],
+    [["Writer (Canada)", "Writer (Germany)"], ["Canada", "Germany"]],
+    [["Writer", "Writer"], ["Canada", "Germany"]],
+    [["Remote Writer - Canada", "Remote Writer - Germany"], ["Canada", "Germany"]],
+  ]) {
+    for (const markdown of reports(titles, locations)) {
+      assert.ok(markdown.includes("multiple locations"), JSON.stringify({ titles, locations }));
+    }
+  }
+}
+
 async function main() {
+  testLocationGroups();
   testWorkdayContinuity();
   await testCanonicalSourceLoading();
   testRendering();

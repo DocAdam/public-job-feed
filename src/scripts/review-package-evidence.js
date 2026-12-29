@@ -156,9 +156,14 @@ function renderReview(report) {
   return {json:JSON.stringify(report,null,2)+"\n", csv, md};
 }
 
-async function main() {
-  const site = require('../lib/verified-releases');
-  const selection = await site.forReader('package-review');
+async function checkDirectory(dir) {
+  await requireIndependentDirectory(dir);
+  for (const extension of ["json", "csv", "md"]) {
+    await writableFile(path.join(dir, "package-evidence-review." + extension));
+  }
+}
+
+async function prepare(selection) {
   const verified = selection && !selection.pending;
   if (selection && (process.argv.includes('--check-urls') || process.argv.slice(2).length &&
       (selection.pending || process.argv.length!==4 || process.argv[2]!=='--output-dir'))) {
@@ -171,11 +176,8 @@ async function main() {
   const outputIndex = process.argv.indexOf("--output-dir");
   if (outputIndex >= 0 && (!process.argv[outputIndex + 1] || process.argv[outputIndex + 1].startsWith("--"))) throw new Error("--output-dir requires a path");
   const requested = outputIndex >= 0 ? path.resolve(process.argv[outputIndex+1]) : null;
-  const dir = verified ? site.derivative(selection,requested) : requested || fromRoot("data","jobs","reports");
-  await requireIndependentDirectory(dir);
-  for (const extension of ["json", "csv", "md"]) {
-    await writableFile(path.join(dir, "package-evidence-review." + extension));
-  }
+  const dir = verified ? null : requested || fromRoot("data","jobs","reports");
+  if (dir) await checkDirectory(dir);
   const root = selection?.root || fromRoot();
   const latest = path.join(root,"data/jobs/gsheet-package/latest");
   const id = selection?.id || await packageIdentity(latest);
@@ -185,8 +187,16 @@ async function main() {
   const live = !writer && process.argv.includes("--check-urls");
   const report = await buildReview(inputs, sources, id, live, writer ? new Date().toISOString() : undefined);
   const content = renderReview(report);
-  if (verified) {
-    await selection.check();
+  return { selection, requested, dir, writer, report, content, live };
+}
+
+async function main() {
+  const site = require('../lib/verified-releases');
+  const { selection, requested, dir: local, writer, report, content, live } =
+    await site.readFor('package-review', prepare);
+  const dir = local || site.derivative(selection, requested);
+  if (!local) {
+    await checkDirectory(dir);
     console.log('Review directory:',dir);
   }
   if (writer) {

@@ -1,7 +1,7 @@
 const { jobKey } = require("./us-remote-daily-report");
 const { sheetUrl, plainDescription } = require("./daily-jobs-review");
 const { normalizeCompanyKey } = require("./company-key");
-const { normalizeTitle } = require("./job-titles");
+const { presentationGroups } = require("./report-job-groups");
 
 function cleanText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
@@ -100,73 +100,11 @@ function pluralRole(title) {
   return `${title} roles`;
 }
 
-function presentationFamily(row) {
-  const title = cleanText(row.Title);
-  const language = title.match(/^Content Writer\s+-\s+([^-]+?)\s+-\s+Remote$/i);
-  if (language) return {
-    key: "content-writer-language-remote",
-    title: "Remote Content Writers — multiple languages",
-    scope: "Multiple countries and languages",
-    qualifier: cleanText(language[1]).toLowerCase(),
-    kind: "variant",
-  };
-
-  const remoteLocation = title.match(/^Remote\s+(.+?)\s+-\s+([^-]+)$/i);
-  if (remoteLocation) return {
-    key: `remote-location:${normalizeTitle(remoteLocation[1])}`,
-    title: `${pluralRole(`Remote ${cleanText(remoteLocation[1])}`)} — multiple locations`,
-    scope: "Multiple locations",
-    qualifier: cleanText(remoteLocation[2]).toLowerCase(),
-    kind: "variant",
-  };
-
-  const parentheticalLocation = title.match(/^(.+?)\s+\(([^)]+)\)$/);
-  if (parentheticalLocation) return {
-    key: `parenthetical-location:${normalizeTitle(parentheticalLocation[1])}`,
-    title: `${pluralRole(cleanText(parentheticalLocation[1]))} — multiple locations`,
-    scope: "Multiple locations",
-    qualifier: cleanText(parentheticalLocation[2]).toLowerCase(),
-    kind: "variant",
-  };
-
-  return {
-    key: `exact:${normalizeTitle(title)}`,
-    title: `${pluralRole(title)} — multiple locations`,
-    scope: "Multiple locations",
-    qualifier: cleanText(row.Location).toLowerCase(),
-    kind: "exact",
-  };
-}
-
-function presentationGroups(rows) {
-  const candidates = new Map();
-  for (const row of rows) {
-    const family = presentationFamily(row);
-    const key = `${normalizeCompanyKey(row.Company)}\u0000${family.key}`;
-    if (!candidates.has(key)) candidates.set(key, { ...family, rows: [] });
-    candidates.get(key).rows.push(row);
-  }
-  return new Map([...candidates.entries()].filter(([, group]) => group.rows.length > 1
-    && new Set(group.rows.map((row) => presentationFamily(row).qualifier)).size > 1));
-}
-
-function groupedSubstackJob(group, companyName) {
-  return `- [${markdownText(group.title)}](${sheetUrl}) — ${markdownText(companyName)} — ${group.scope}`;
-}
-
 function substackJobs(rows, detailsByUrl, companyNames) {
-  const sorted = newestFirst(rows);
-  const groups = presentationGroups(sorted);
-  const renderedGroups = new Set();
-  return sorted.flatMap((row) => {
-    const family = presentationFamily(row);
-    const groupKey = `${normalizeCompanyKey(row.Company)}\u0000${family.key}`;
-    const group = groups.get(groupKey);
+  return presentationGroups(newestFirst(rows), row => row.Company, pluralRole).map(({ row, group }) => {
     const companyName = companyNames.get(normalizeCompanyKey(row.Company)) || cleanText(row.Company);
-    if (!group) return [substackJob(row, detailsByUrl.get(jobKey(row)), companyName)];
-    if (renderedGroups.has(groupKey)) return [];
-    renderedGroups.add(groupKey);
-    return [groupedSubstackJob(group, companyName)];
+    if (!group) return substackJob(row, detailsByUrl.get(jobKey(row)), companyName);
+    return `- [${markdownText(group.title)}](${sheetUrl}) — ${markdownText(companyName)} — ${group.scope}`;
   });
 }
 

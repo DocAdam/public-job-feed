@@ -47,7 +47,9 @@ function check(root, current) {
   bound(jobs + '/reports/daily-history-backup.json', pin.backup);
   const validation = bound(jobs + '/reports/refresh-output-validation.json', pin.validation);
   eq([validation.PackageRun, validation.Status, validation.Failures], [pin.id, 'PASS', []]);
+  const evidence = require('./evidence');
   const before = bound(prior + '/history-backup-closure.json', pin.closure);
+  evidence.requireUnscopedClosure(before);
   eq(bound(prior + '/released.json', pin.release).runId, pin.prior);
   const name = day + '/reconciliation.json';
   if (present(day + '/done.json')) {
@@ -81,11 +83,12 @@ function check(root, current) {
   const proof = read('history-backup-closure');
   const report = read('history-status');
   checks.closure(plan, report, proof);
-  const b = require('./evidence').link(current, report);
+  evidence.requireUnscopedClosure(proof);
+  const b = evidence.link(current, report);
   eq([report.RunId, proof.after.journalHash, proof.archive.folder, proof.generation.databaseHash],
     [r.operation, current.journal, b.folder, current.database]);
   const state = bound(jobs + '/history/daily-backup-state.json', proof.archive.stateHash);
-  eq(state.lastVerified, b);
+  evidence.checkBackupState(state, b);
   const j = bound(jobs + '/history/jobs-history.duckdb.history-operation.json', current.journal);
   eq([j.state, j.id, j.oldHash, j.newHash, j.sources.ids],
     ['accepted', current.generation, plan.database, current.database, [...request.base.ids, pin.parent, pin.id]]);

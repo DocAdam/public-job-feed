@@ -70,6 +70,23 @@ const conflictingRestrictionReview = selectJobFinderConsumerRows([conflictingRes
 assert.equal(conflictingRestrictionReview.remoteStatus, "Remote");
 assert.equal(conflictingRestrictionReview.usRemoteEligible, "unknown");
 assert.match(conflictingRestrictionReview.locationReviewReason, /geographic restrictions/);
+const combined = row({ JobKey: "combined-policy", Location: "Remote - United States",
+  Description: conditionalDescription + " Remote work is available only in Texas and New York. Employees cannot work remotely." });
+Object.assign(combined, detectWorkArrangement(combined, { workplaceType: "Remote" }));
+const savedCombined = structuredClone(combined);
+const combinedResult = selectJobFinderConsumerRows([combined, combined], titles);
+assert.deepEqual(combined, savedCombined);
+assert.equal(combinedResult.summary.duplicatesRemoved, 1);
+const combinedReview = combinedResult.jobs[0];
+assert.deepEqual(Object.keys(combinedReview), Object.keys(remoteReview));
+assert.equal(combinedReview.remoteStatus, "Remote");
+assert.equal(combinedReview.jobKey, combined.JobKey);
+assert.equal(combinedReview.usRemoteEligible, "unknown");
+assert.equal(combinedReview.locationReviewReason, [
+  combined.LocationReviewReason,
+  "Conflicting conditional work arrangement; candidate eligibility requires review",
+  "Employer states remote geographic restrictions; candidate eligibility requires review",
+].join("; "));
 const fabricatedPolicy = row({ JobKey: "fabricated", RemoteStatus: "Hybrid", LocationMetadata: {
   ...conditional.LocationMetadata, conditionalWorkPolicy: { ...conditional.LocationMetadata.conditionalWorkPolicy,
     remoteOptions: [{ relation: "outside_office_area", sourceText: "not present" }] },

@@ -968,6 +968,36 @@ function readConditionalWorkPolicy(row) {
   return policy && typeof policy === "object" && Array.isArray(policy.remoteOptions) ? policy : null;
 }
 
+// Candidate review can change eligibility without changing the saved arrangement.
+// Return null when the arrangement excludes this row from candidate review.
+function reviewCandidateWorkArrangement(row) {
+  const policy = readConditionalWorkPolicy(row);
+  const description = typeof row.Description === "string" ? row.Description : "";
+  const supported = item => typeof item?.sourceText === "string" && item.sourceText && description.includes(item.sourceText);
+  const office = ["conditional", "conflicting", "incomplete"].includes(policy?.status) &&
+    Array.isArray(policy.officeRequirements) && policy.officeRequirements.some(supported);
+  const remoteOption = office && policy.remoteOptions.some(item =>
+    ["outside_office_area", "alternative_geography"].includes(item?.relation) && supported(item));
+  if (!["Remote", "Unknown"].includes(String(row.RemoteStatus || "")) && !remoteOption) return null;
+
+  const reasons = [];
+  if (office) {
+    if (policy.status === "conflicting") reasons.push("Conflicting conditional work arrangement; candidate eligibility requires review");
+    else if (remoteOption) reasons.push("Conditional remote option; candidate eligibility requires review");
+    else reasons.push("Conditional office attendance; remote eligibility requires review");
+  }
+  if (["restricted", "conflicting"].includes(policy?.status) &&
+      Array.isArray(policy.geographicRestrictions) && policy.geographicRestrictions.some(supported)) {
+    reasons.push("Employer states remote geographic restrictions; candidate eligibility requires review");
+  }
+  if (!reasons.length) return row;
+  return {
+    ...row,
+    USRemoteEligible: "unknown",
+    LocationReviewReason: [row.LocationReviewReason, ...reasons].filter(Boolean).join("; "),
+  };
+}
+
 function readUsRemoteEligibility(row) {
   const arrangement = readWorkArrangement(row);
   if (arrangement !== "Remote") return getUSRemoteEligible(arrangement);
@@ -1003,6 +1033,31 @@ function isInternationalRemote(row) {
 
 function isIncompleteLocation(value) {
   return /\+\d+ more\b/i.test(value);
+}
+
+// Report grouping needs one comparable place. Do not infer differences from
+// spelling, mixed scopes, missing geography or a truncated list.
+function reportPlace(value, titleLabel = "") {
+  if (isIncompleteLocation(value)) return null;
+  const clauses = parseLocation(value);
+  if (clauses.length !== 1) return null;
+  const { scope, cities, subdivisionCodes, countryCodes, macroRegionCodes, explicitGlobal } = clauses[0];
+  if (explicitGlobal || countryCodes.length > 1 || subdivisionCodes.length > 1 ||
+      macroRegionCodes.length > 1 || (countryCodes.length && macroRegionCodes.length)) return null;
+  const code = cities[0]?.id || subdivisionCodes[0] || countryCodes[0] || macroRegionCodes[0];
+  if (!code) return null;
+
+  // Match the whole title label. A qualifier such as "API, Canada" can
+  // mention the right country without being a name for that country.
+  const label = geographyKey(titleLabel);
+  const matchesLabel = Boolean(label) && (
+    label === geographyKey(clauses[0].geographyText) ||
+    (scope === "city" && cityLookup.get(label)?.id === code) ||
+    (scope === "subdivision" && (subdivisionNames.get(label) || subdivisionLookup.get(label)) === code) ||
+    (scope === "country" && findCountry(titleLabel) === code) ||
+    (scope === "macro_region" && macroLookup.get(label) === code)
+  );
+  return { scope, code, matchesLabel };
 }
 
 function locationPlaces(row) {
@@ -1089,6 +1144,7 @@ function reviewedWorkEvidence(post, html, rendered = "", { observationOnly = fal
 }
 
 module.exports = {
+  reviewCandidateWorkArrangement,
   reviewedWorkEvidence,
   requisitionLocation,
   countries,
@@ -1107,4 +1163,5 @@ module.exports = {
   referenceFiles,
   regions,
   reportMatchesLocation,
+  reportPlace,
 };

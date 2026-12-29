@@ -9,11 +9,13 @@ async function main([action, ...args]) {
     return;
   }
   if (action === 'folder' && args.length === 0) {
-    const selected = await site.select();
-    if (selected.daily) {
-      console.log(await require('../lib/daily/readers').folder(selected));
+    const root = fromRoot();
+    if (require('../lib/fixture-trend-contract').present(require('../lib/daily/settings').profile(root))) {
+      console.log(await require('../lib/daily/readers').folder(root));
       return;
     }
+    const selected = await site.select();
+    if (selected.daily) throw Error('Reader profile changed');
     const { current } = selected;
     if (current.simulated) console.error('Offline simulation only. Do not publish or upload.');
     console.log(current.root + '/data/jobs/gsheet-package/latest');

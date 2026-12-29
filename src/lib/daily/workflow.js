@@ -5,7 +5,7 @@ const fs = require('node:fs'),
 const { execFileSync } = require('node:child_process');
 const { file, json, present, record, directory } = require('../fixture-trend-contract');
 const { syncDirectory } = require('../cooperative-claim');
-const { profile, policyFor } = require('./settings');
+const { profile, policyFor, pinned } = require('./settings');
 const { idle, accepted, discover, backup } = require('./admission');
 const { baseline, reference, preview, checkCandidate } = require('./website');
 const { captureHandoff, verifyHandoff } = require('../publication-handoff');
@@ -121,8 +121,9 @@ function days(state, { verifyChain = false } = {}) {
     });
 }
 function ensureSame(p, data) {
-  if (!present(p)) record(p, data);
-  assert.deepEqual(json(p), data);
+  const { sha256 } = present(p) ? file(p) : record(p, data);
+  assert.deepEqual(pinned({ reference: p, sha256 }), data);
+  return sha256;
 }
 async function perform(c, action, replacementRef) {
   const { root, state, site } = c;
@@ -159,6 +160,7 @@ async function perform(c, action, replacementRef) {
     siteRevision = version(site);
   assert.equal(revision, c.feedRevision);
   assert.equal(siteRevision, c.siteRevision);
+  const initialProfile = action === 'readers' && file(profile(root));
   const activePath = last?.dir + '/attempt.json';
   const active = action === 'status' && last?.done && present(activePath) ? json(activePath) : null;
   const prior = await baseline(active ? { ...c, active } : c, state);
@@ -175,13 +177,32 @@ async function perform(c, action, replacementRef) {
     assert.deepEqual(await reference(root, base, ref.handoff, ref.deliveryPin), ref);
     assert(['status', 'run', 'recover'].includes(action), 'Recovered release is closed');
   }
+  // Both the first marker and each later marker must use the same approved
+  // revisions, generation and publication baseline after the cache is copied.
+  async function verifySelection(current, approvedProfile, previousHead) {
+    const checkRuntime = () => {
+      idle(root);
+      assert.equal(version(root), revision, 'Feed revision changed');
+      assert.equal(version(site), siteRevision, 'Site revision changed');
+      assert.deepEqual(file(profile(root)), approvedProfile, 'Reader profile changed');
+    };
+    checkRuntime();
+    assert.deepEqual(await discover(root, site), current, 'Accepted edition changed');
+    assert.deepEqual(await baseline(c, state), prior, 'Publication baseline changed');
+    if (previousHead) assert.deepEqual(readers.head(c), previousHead, 'Prior selection changed');
+    else assert.deepEqual(await reference(root, current, prior.previous.handoff), prior.previous, 'Initial handoff changed');
+    checkRuntime();
+  }
   if (action === 'readers') {
     assert(!last || last.done, 'Recover the pending refresh first');
     const ref = await reference(root, base, prior.previous.handoff);
-    await readers.initialize(c, base, prior, ref);
+    await readers.initialize(c, base, prior, ref, {
+      verifyContext: () => verifySelection(base, initialProfile),
+    });
     return { state: 'READERS_READY', latest: base.id, generation: base.generation };
   }
-  const { m: previousView, ref: selected } = readers.head(c);
+  const previous = readers.head(c);
+  const { m: previousView, ref: selected } = previous;
   const checkDecline = (observedPrior, view) =>
     require('./decline').verify(c, last, base, observedPrior, view);
   const decline = checkDecline(prior, selected);
@@ -199,7 +220,7 @@ async function perform(c, action, replacementRef) {
       'Regression since last delivery',
     );
     if (base.id === saved.packageId) {
-      const ref = await reference(root, base, saved.current.handoff, saved.current.deliveryPin);
+      const ref = await reference(root, base, saved.current.handoff, saved.current.deliveryPin, undefined, decline?.closed);
       assert.deepEqual(ref, saved.current);
     }
   }
@@ -217,7 +238,8 @@ async function perform(c, action, replacementRef) {
     };
   };
   if (action === 'status') {
-    const summary = evidence();
+    // MISSED_RUN is the legacy attention code. Only the assessment can prove a missed deadline.
+    const summary = { ...evidence(), startAssessment: require('./start-status').assess(c) };
     const pending = decision === 'QUALITY_REVIEW_REQUIRED';
     if (replacementRef) assert(pending, 'No pending stage to review');
     if (decline) {
@@ -270,7 +292,8 @@ async function perform(c, action, replacementRef) {
   const fresh = decision === 'COLLECT',
     dir = fresh ? state + '/' + today : last.dir;
   const requestFile = dir + '/request.json';
-  const policy = policyFor(c);
+  const approvals = readers.watchInputs();
+  const policy = policyFor(c, approvals.watch);
   const profileId = file(profile(root));
   const supersession = (observedPrior) =>
     require('./supersession').replacement({
@@ -315,14 +338,17 @@ async function perform(c, action, replacementRef) {
     syncDirectory(state);
     return { state: 'UNLAUNCHED', dir: dest };
   }
-  ensureSame(
-    dir + '/policy.json',
-    policy.version === 2
-      ? { version: 2, registry: c.policy, parent: require('./corrections').prior(c).parent }
-      : policy,
-  );
-  const request = json(requestFile),
-    requestHash = file(requestFile).sha256;
+  const policyFile = dir + '/policy.json';
+  const datedPolicy = () => policy.version === 2
+    ? { version: 2, registry: c.policy, parent: require('./corrections').prior(c).parent }
+    : policy;
+  if (present(policyFile)) approvals.watch(policyFile);
+  const approved = datedPolicy();
+  const policyHash = ensureSame(policyFile, approved);
+  approvals.watch(policyFile);
+  assert.equal(file(policyFile).sha256, policyHash, 'Dated policy changed');
+  const requestHash = file(requestFile).sha256;
+  const request = pinned({ reference: requestFile, sha256: requestHash });
   assert.equal(request.day, path.basename(dir));
   assert.deepEqual(
     [request.profileId, request.revision, request.siteRevision, request.previousReceipt],
@@ -336,6 +362,7 @@ async function perform(c, action, replacementRef) {
     syncDirectory(state);
     return { state: 'UNLAUNCHED', dir: dest };
   }
+  let verifyLaunch;
   if (fresh) {
     const checkBase = async (owner) => {
       assert.deepEqual(file(profile(root)), profileId);
@@ -354,7 +381,8 @@ async function perform(c, action, replacementRef) {
       assert.deepEqual(file(profile(root)), profileId);
       assert.equal(chicago(clock()), today, 'Day changed during capacity check');
       idle(root, owner);
-      record(dir + '/launch.json', { request: requestHash, at: clock() });
+      const written = record(dir + '/launch.json', { request: requestHash, at: clock() });
+      verifyLaunch = readers.pinLaunch(dir, requestHash, written);
     };
     const code = await require('../ordinary-refresh').runOrdinary(
       root + '/launchers/Refresh Job Feed.command',
@@ -366,12 +394,17 @@ async function perform(c, action, replacementRef) {
       return { ...code, dir, action: 'Preserve the unlaunched request for supervised recovery.' };
     }
     assert.equal(code, 0, 'Refresh failed. Preserve the operation evidence.');
+    assert(verifyLaunch, 'Missing launch record');
+    verifyLaunch(requestHash);
+  } else {
+    verifyLaunch = readers.pinLaunch(dir, requestHash);
   }
-  assert.equal(json(dir + '/launch.json').request, requestHash);
+  // Admission independently checks the Job Finder export against the producer record.
+  const pins = readers.pinInputs(root, [], approvals);
   const result = await accepted(c, request, requestHash);
   const pair = () => require('./admission').verifyRecoveryPair(c, result.current);
   if (result.waiver) await pair();
-  ensureSame(dir + '/accepted.json', result);
+  const acceptedHash = ensureSame(dir + '/accepted.json', result);
   const { current, run, audit } = result;
   let archive;
   try {
@@ -379,7 +412,7 @@ async function perform(c, action, replacementRef) {
   } catch (e) {
     return { state: 'BACKUP_REQUIRED', dir, detail: e.message };
   }
-  ensureSame(dir + '/backup.json', archive);
+  const backupHash = ensureSame(dir + '/backup.json', archive);
   const handoff = dir + '/delivery';
   if (!present(handoff)) {
     assert(!present(dir + '/delivery-pin.json'), 'Reconcile missing delivery');
@@ -398,30 +431,34 @@ async function perform(c, action, replacementRef) {
   const ref = await reference(root, current, handoff, paths.deliveryPin(dir), result.auditPin),
     m = await verifyHandoff(handoff);
   assert.equal(m.producer.gitHead, revision);
+  const producerFiles = [];
   for (const [n, digest] of Object.entries(m.producer.selectedFileHashes)) {
     assert.equal(path.resolve(root, n), root + '/' + n);
     assert.equal(file(root + '/' + n).sha256, digest);
+    producerFiles.push([root + '/' + n, digest]);
   }
   const work = fs.mkdtempSync(dir + '/preview-');
   const candidate = await preview(work, site, prior, ref);
   assert.equal(candidate.generation, current.generation);
-  assert.equal(version(root), revision);
-  assert.equal(version(site), siteRevision);
-  assert.deepEqual(await discover(root, site), current);
-  assert.deepEqual(await baseline(c, state), prior);
-  assert.deepEqual(file(profile(root)), profileId);
-  idle(root);
+  const verifyContext = async () => {
+    await verifySelection(current, profileId, previous);
+    assert.deepEqual(datedPolicy(), approved, 'Policy chain changed');
+  };
+  await verifyContext();
   const saved = dir + '/candidate.json';
   if (!present(saved)) record(saved, { ...candidate, work, audit, archive });
-  checkCandidate(dir, json(saved), candidate, audit, archive);
-  const view = await readers.stage(c, dir, current, ref, run, previousView);
+  const candidateHash = file(saved).sha256;
+  const verifyCandidate = () =>
+    checkCandidate(dir, pinned({ reference: saved, sha256: candidateHash }), candidate, audit, archive, { selection: true });
+  const files = verifyCandidate();
+  const view = await readers.stage(c, dir, current, ref, run, previousView, { pins });
   idle(root);
   if (result.waiver) await pair();
-  readers.commitMarker(dir + '/done.json', {
+  await readers.commitMarker(c, dir + '/done.json', {
     request: requestHash,
-    candidate: file(saved).sha256,
+    candidate: candidateHash,
     readers: view,
-  });
+  }, acceptedHash, pins, { backupHash, verifyCandidate, verifyContext, verifyLaunch, files, producerFiles });
   return {
     state: candidate.state,
     readiness: await require('./readiness').readiness(c, { dir }),

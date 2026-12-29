@@ -210,6 +210,7 @@ test('backup-only must match and cannot import or substitute a local proof', () 
   const recovery = {
     ...daily,
     Mode: 'BACKUP_ONLY',
+    GeneratedAt: '2000-01-01T00:00:00.001Z',
     Warnings: [],
     RunId: randomUUID(),
     Imported: 0,
@@ -226,6 +227,7 @@ test('backup-only must match and cannot import or substitute a local proof', () 
   };
   assert.equal(link(current, daily, recovery), recovery.LastVerified);
   for (const patch of [
+    { GeneratedAt: daily.GeneratedAt },
     { Imported: 1 },
     { scope: 'LOCAL_ONLY' },
     { Generation: 'other' },
@@ -416,16 +418,37 @@ test('reconciliation has no dispatch capability, including when observation rema
   await assert.rejects(resume(api, 'existing'), /Never repeat/);
   assert.deepEqual(calls, ['observe']);
 });
-test('persistent readers ignore pending requests and reject an altered completed view', () => {
-  const { head, commitMarker } = require('../lib/daily/readers');
+test('persistent readers ignore pending requests and reject an altered completed view', async () => {
+  const { head, commitMarker, pinInputs } = require('../lib/daily/readers');
   const state = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'daily-reader-'));
   const c = { root: state + '/host', state };
   const view = state + '/view-seed';
   fs.mkdirSync(view);
   const reference = view + '/view.json';
-  const m = { id: '20261215-1206', generation: randomUUID(), host: c.root, slot: 0, view };
+  const slot = state + '/reader-cache-0/';
+  fs.mkdirSync(slot);
+  const feed = record(slot + 'public-job-feed-latest.json', []).sha256;
+  const fire = record(slot + 'public-job-feed-latest.csv', 'Title').sha256;
+  const jobs = c.root + '/data/jobs/';
+  for (const part of ['consumers/job-finder', 'history', 'public', 'gsheet-package/latest', 'reports'])
+    fs.mkdirSync(jobs + part, { recursive: true });
+  record(jobs + 'consumers/job-finder/latest.json', {});
+  record(jobs + 'reports/release-run-summary.json', {});
+  const journal = record(jobs + 'history/jobs-history.duckdb.history-operation.json', {}).sha256;
+  for (const name of ['public-job-feed-latest.json', 'public-job-feed-latest.csv'])
+    fs.copyFileSync(slot + name, jobs + 'public/' + name);
+  fs.symlinkSync(jobs + 'public/public-job-feed-latest.csv', jobs + 'gsheet-package/latest/06_full_firehose.csv');
+  const pins = pinInputs(c.root);
+  const m = { id: '20261215-1206', generation: randomUUID(), host: c.root, slot: 0, view, files: {}, feed, fire, journal };
   const readers = { reference, sha256: record(reference, m).sha256 };
-  commitMarker(state + '/initial-readers.json', { readers });
+  const damaged = { ...m, fire: feed };
+  const other = state + '/view-damaged';
+  fs.mkdirSync(other);
+  const bad = other + '/view.json';
+  const invalid = { reference: bad, sha256: record(bad, { ...damaged, view: other }).sha256 };
+  const initialize = ref => commitMarker(c, state + '/initial-readers.json', { readers: ref }, undefined, pins);
+  await assert.rejects(initialize(invalid), /Changed before selection/);
+  await initialize(readers);
   const dir = state + '/2026-12-16';
   fs.mkdirSync(dir);
   const next = { packageId: '20261216-0700', generation: randomUUID() };
@@ -433,9 +456,12 @@ test('persistent readers ignore pending requests and reject an altered completed
   const candidate = record(dir + '/candidate.json', next).sha256;
   record(dir + '/done.json.incomplete', { request, candidate, readers });
   assert.deepEqual(head(c).m, m);
-  commitMarker(dir + '/done.json', { request, candidate, readers });
+  await assert.rejects(commitMarker(c, dir + '/done.json', { request, candidate, readers }));
+  assert.deepEqual(head(c).m, m);
+  // Inject a corrupt historical marker independently of the guarded writer.
+  record(dir + '/done.json', { request, candidate, readers });
   assert.throws(() => head(c));
-  assert.throws(() => commitMarker(dir + '/done.json', {}));
+  await assert.rejects(commitMarker(c, dir + '/done.json', {}));
 });
 test('a completed unpublished edition stays available after Chicago midnight', () => {
   const base = { id: '20261216-0716', generation: randomUUID() };

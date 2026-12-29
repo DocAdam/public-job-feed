@@ -146,6 +146,23 @@ test('same identity uses alternate source fields, preserves original evidence an
   assert.equal(r.effective.filter((x) => urlOutcome(x) === 'confirmedInvalid').length, 1);
   assert.deepEqual(r.audit.conflicts, []);
 });
+test('a generic redirect on an alternate keeps the group in review and preserves the primary result', async t => {
+  const f = setup(t);
+  const original = structuredClone(f.checks);
+  const response = new Response('Page not found', { status: 404 });
+  Object.defineProperty(response, 'url', { value: 'https://careers-example.icims.com/jobs' });
+  t.mock.method(outbound, 'request', async () => response);
+  const check = await checkJobUrl(b.URL);
+  const result = await f.run({ ...check, checkedAt: closed.checkedAt });
+  const group = result.audit.alternates[0];
+  assert.equal(group.action, 'REVIEW');
+  assert.equal(result.audit.conflicts.length, 1);
+  assert.equal(result.count, 1);
+  assert.deepEqual(f.checks, original);
+  assert.equal(group.evidence[0].outcome, 'otherInconclusive');
+  assert.equal(group.evidence[0].http, 404);
+});
+
 test('independent closures clear the group while unclear, expired or mismatched evidence holds it', async (t) => {
   const f = setup(t);
   const dead = await f.run(closed);

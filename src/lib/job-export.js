@@ -248,6 +248,26 @@ const publicFeedHeaders = [
 ];
 
 const mergedPublicFeedHeaders = ["SourceBatch", "SourceATSCount", "CrossATSDuplicate", "CrossATSDuplicateATSList", ...publicFeedHeaders];
+// Detailed slices omit canonical-only fields, even for empty or sparse input.
+const sliceHeaders = mergedPublicFeedHeaders.filter(name => !["ApplyURL", "LocationCountrySignal", "LocationMetadata"].includes(name));
+const dedupedHeaders = [...sliceHeaders, "DedupeSelected", "DedupeSelectionReason", "DedupeGroupSize"];
+
+const demotedHighScoreHeaders = [
+  "Title",
+  "Company",
+  "Location",
+  "URL",
+  "WriterFitBaseScore",
+  "WriterFitScore",
+  "WriterFitTier",
+  "WriterFitPenaltySignals",
+  "WriterFitDemotionReason",
+  "WriterFitGuardrailApplied",
+  "WriterFitReasons",
+  "TitleDomainSignal",
+  "TitleReviewBucket",
+  "RemoteStatus",
+];
 
 const remoteSummaryHeaders = [
   "RemoteStatus",
@@ -691,6 +711,9 @@ module.exports = {
   formatCsvValue,
   jobHeaders,
   mergedPublicFeedHeaders,
+  sliceHeaders,
+  dedupedHeaders,
+  demotedHighScoreHeaders,
   publicFeedHeaders,
   qualitySummaryHeaders,
   remoteSummaryHeaders,

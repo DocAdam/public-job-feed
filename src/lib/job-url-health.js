@@ -115,6 +115,39 @@ async function confirmGreenhouseJobViaApi(originalUrl, signal) {
   }
 }
 
+const generalCareersPages = new Set([
+  "jobs", "careers", "positions", "openings", "open-positions", "open-roles", "open-jobs",
+  "all-jobs", "job-opportunities", "current-openings", "job-openings", "job-board", "job-listings", "job-search", "search-jobs",
+  "search", "search-results", "job-search-results",
+]);
+
+function boardComparisonPath(pathname) {
+  // Decode only unreserved characters. An encoded slash is part of a segment.
+  const decoded = pathname.replace(/%([0-9a-f]{2})/gi, (escape, hex) => {
+    const character = String.fromCharCode(parseInt(hex, 16));
+    return /[a-z0-9._~-]/i.test(character) ? character : escape;
+  });
+  return decoded.replace(/\/+/g, "/").replace(/\/$/, "")
+    .replace(/\/index\.(?:html?|aspx)$/i, "").replace(/\.(?:html?|aspx)$/i, "");
+}
+
+function isGeneralCareersPage({ hostname, pathname }, id) {
+  // Keep the observed URLs and posting IDs intact.
+  const path = boardComparisonPath(pathname);
+  const page = path.split("/").pop().replace(/_/g, "-").toLowerCase();
+  // A search directory can end in two segments. A posting below it still has its own path.
+  const general = !page || generalCareersPages.has(page) || /\/search\/results$/i.test(path);
+  // A board slug or a query for a different provider cannot identify a posting.
+  if (greenhouseBoardHost(hostname) || ashbyJobHost(hostname) || hostname === "jobs.lever.co")
+    return general || /^\/[^/]+$/.test(path);
+  if (hostname.endsWith(".myworkdayjobs.com"))
+    return general || /^\/(?:[a-z]{2}-[a-z]{2}\/)?[^/]+$/i.test(path);
+  if (hostname.endsWith(".bamboohr.com")) return general || /^\/careers\/list$/i.test(path);
+  if (hostname.endsWith(".icims.com")) return general;
+  // An employer can use a Greenhouse selector on its own careers page.
+  return general && !id;
+}
+
 function postingId(url) {
   if (greenhouseBoardHost(url.hostname)) return greenhouseJobId(url);
   const ids = url.searchParams.getAll("gh_jid");
@@ -130,14 +163,10 @@ function postingId(url) {
 
 function classifyUrlResult({ originalUrl, finalUrl, httpStatus, ok, pageSample = "" }) {
   const result = (reasonCode, issue) => ({reasonCode, issue});
-  if (!ok) {
-    const reason = [404,410].includes(httpStatus) ? "HTTP_CLOSED" : httpStatus === 429 ? "RATE_LIMITED" : "HTTP_ERROR";
-    return result(reason, "HTTP " + httpStatus);
+  if (!ok && ![404, 410].includes(httpStatus)) {
+    return result(httpStatus === 429 ? "RATE_LIMITED" : "HTTP_ERROR", "HTTP " + httpStatus);
   }
   const text = String(finalUrl || "");
-  if (knownBadFinalUrlPatterns.some(pattern => pattern.test(text))) {
-    return result("EXPIRED_DESTINATION", "Final URL matches a known expired/error page pattern.");
-  }
   let final;
   try { final = new URL(text); }
   catch { return result("UNKNOWN_DESTINATION", "Could not verify the final URL."); }
@@ -147,23 +176,32 @@ function classifyUrlResult({ originalUrl, finalUrl, httpStatus, ok, pageSample =
       return result("UNKNOWN_DESTINATION", "The job path and posting number need review.");
     }
   }
+  // Check the destination before using its status or text as evidence of closure.
+  if ((before && !after) || isGeneralCareersPage(final, after)) {
+    return result("GENERIC_DESTINATION", "The link opened a general careers page. This posting could not be verified.");
+  }
   if (before && after && (before !== after ||
       (greenhouseBoardHost(originalUrl.hostname) && greenhouseBoardHost(final.hostname) &&
         greenhouseBoardSlug(originalUrl) !== greenhouseBoardSlug(final)))) {
     return result("CHANGED_POSTING", "The destination identifies a different posting.");
   }
+  const redirected = originalUrl.href !== final.href;
+  // A redirect may preserve a recognizable job ID, but an error at the
+  // destination cannot establish closure at the original posting URL.
+  const unverified = () => result("UNKNOWN_DESTINATION", "The redirected posting needs verification.");
+  if (redirected && !(before && before === after && final.hostname === originalUrl.hostname))
+    return unverified();
+  const closure = (code, issue) => redirected ? unverified() : result(code, issue);
+  if (!ok) return closure("HTTP_CLOSED", "HTTP " + httpStatus);
+  if (knownBadFinalUrlPatterns.some(pattern => pattern.test(text))) {
+    return closure("EXPIRED_DESTINATION", "Final URL matches a known expired/error page pattern.");
+  }
   if (knownBadPageTextPatterns.some(pattern => pattern.test(pageSample))) {
-    return result("CLOSED_PAGE", "Page text matches a known closed/not-found job pattern.");
+    return closure("CLOSED_PAGE", "Page text matches a known closed/not-found job pattern.");
   }
   if (isAshbyEmptyJobShell(originalUrl, pageSample)) {
-    return result("ASHBY_EMPTY_SHELL", "Ashby job URL returned an empty generic Jobs page.");
+    return closure("ASHBY_EMPTY_SHELL", "Ashby job URL returned an empty generic Jobs page.");
   }
-  if ((before && !after) || (originalUrl.href !== final.href && !after &&
-      /(?:^\/$|\/(?:jobs|careers|positions|openings|job-search|search)\/?$)/i.test(final.pathname))) {
-    return result("GENERIC_DESTINATION", "The link opened a general careers page. This posting could not be verified.");
-  }
-  if (originalUrl.href !== final.href && !(before && before === after && final.hostname === originalUrl.hostname))
-    return result("UNKNOWN_DESTINATION", "The redirected posting needs verification.");
   return result(before && after === before ? "POSTING_ROUTE" : "PAGE_REACHED", "");
 }
 

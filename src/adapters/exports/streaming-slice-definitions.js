@@ -1,4 +1,5 @@
 const { normalizeTitle } = require("../../core/models/job-titles");
+const { demotedHighScoreHeaders } = require("../../lib/job-export");
 const { isUsRemote } = require("../../lib/work-arrangement");
 
 function isTrue(value) {
@@ -68,17 +69,25 @@ function getDedupedSliceNames(row, writeFullSlices) {
   return names;
 }
 
-function toMembership(sliceName, sequence, row) {
+function demotedRow(row) {
+  return Object.fromEntries(demotedHighScoreHeaders.map(key => [key, row[key]]));
+}
+
+function toMembership(sliceName, sequence, source) {
+  // The publisher counts only the fields in the demoted report.
+  const row = sliceName === "demoted-high-score" ? demotedRow(source) : source;
   return {
     sliceName,
     sequence,
     metrics: metricFlags(row),
-    companyKey: String(row.CompanyKey || row.Company || "").trim(),
+    companyKey: String(row.CompanyKey ?? "").trim(),
+    companyName: String(row.Company ?? "").trim(),
     normalizedTitle: normalizeTitle(row.Title),
   };
 }
 
 module.exports = {
+  demotedRow,
   getDedupedSliceNames,
   getRawSliceNames,
   toMembership,

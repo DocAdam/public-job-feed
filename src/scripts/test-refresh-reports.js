@@ -63,6 +63,85 @@ async function testPerformance(dir) {
   }
 }
 
+// Both public rows say only "Remote". Detailed records establish the regions.
+// One post stays in both regions and another moves from Canada to the US.
+// Reusing only today's details would hide the change. Omitting yesterday's
+// details would incorrectly classify both posts as additions.
+async function testRemotePublication(root) {
+  const { rowsToCsv } = require("../lib/csv");
+  const { buildSubstackMarkdown } = require("../lib/all-remote-daily-report");
+  const { buildSubstackFullReport } = require("../lib/substack-full-report");
+  const currentSnapshot = "20260923-0709", previousSnapshot = "20260922-0709";
+  const generatedAt = "2026-09-23T12:10:00Z", reportDate = "2026-09-23T12:09:00Z";
+  const write = async (name, value) => {
+    const file = path.join(root, "data/jobs", name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, typeof value === "string" ? value : JSON.stringify(value));
+  };
+  await fs.cp(fromRoot("src/lib"), path.join(root, "src/lib"), { recursive: true });
+  // Never copy either configuration directory wholesale from an operational checkout.
+  const maps = require("../lib/work-arrangement").referenceFiles;
+  const rules = ["src/config/company-display-names.json", "src/config/public-package-role-exclusions.json"];
+  for (const file of [...maps, ...rules]) {
+    const target = path.join(root, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.copyFile(fromRoot(file), target);
+  }
+  for (const [folder, files] of [["data/config", maps], ["src/config", rules]]) {
+    assert.deepEqual((await fs.readdir(path.join(root, folder))).sort(),
+      files.map(file => path.basename(file)).sort());
+  }
+  const rows = ["Writer", "Editor"].map(Title => ({
+    Title, Company: "Example", "Apply Link": "https://example.test/" + Title,
+    "Work Arrangement": "Remote", Location: "Remote",
+  }));
+  const detailsFor = location => rows.map((row, i) => ({
+    Title: row.Title, Company: row.Company, URL: row["Apply Link"], RemoteStatus: "Remote",
+    Location: i === 0 ? "US / Canada" : location,
+  }));
+  const details = detailsFor("US"), previousDetails = detailsFor("Canada");
+  for (const [id, source] of [[currentSnapshot, details], [previousSnapshot, previousDetails]]) {
+    const dir = "gsheet-package/" + id + "/";
+    await write(dir + "01_good_documentation_jobs.csv", rowsToCsv(Object.keys(rows[0]), rows));
+    await write(dir + "03_top_matches_full.csv", rowsToCsv(Object.keys(source[0]), source));
+  }
+  const header = { CurrentSnapshot: currentSnapshot, PreviousSnapshot: previousSnapshot, GeneratedAt: generatedAt };
+  await write("reports/us-remote-daily-report.json", header);
+  await write("reports/international-remote-daily-report.json", header);
+  await write("trends/latest/trend-manifest.json", header);
+  await write("public/public-job-feed-latest-summary.json", { GeneratedAt: reportDate, TotalRows: 2 });
+  await write("consumers/job-finder/latest.json", { source: { feedGeneratedAt: reportDate }, summary: { scannedRows: 2 } });
+  await write("reports/all-remote-daily-report.md", `Generated: ${generatedAt}\nPackages: ${currentSnapshot} (current)\n`);
+  const dates = { generatedAt, reportDate, currentSnapshot, previousSnapshot };
+  await write("reports/substack-full-report.md", buildSubstackFullReport({
+    ...dates, sourceGeneratedAt: reportDate, currentRows: details, previousRows: previousDetails,
+  }));
+  const markdown = buildSubstackMarkdown({ ...dates, currentRows: rows, previousRows: rows, details, previousDetails });
+  assert.ok(markdown.includes("2 unique remote jobs · 2 U.S. remote · 1 international remote"));
+  assert.ok(markdown.includes("1 unique remote jobs added since the previous package."));
+  const check = async (text, label) => {
+    await write("reports/substack-remote-jobs.md", text);
+    const output = path.join(root, label + ".json");
+    let exitCode = 0;
+    try {
+      await exec(process.execPath, [path.join(root, "src/scripts/validate-refresh-output.js"), "--publication", "--output", output]);
+    } catch (error) {
+      if (error.code !== 1) throw error;
+      exitCode = error.code;
+    }
+    const result = JSON.parse(await fs.readFile(output, "utf8"));
+    assert.equal(exitCode, result.Status === "FAIL" ? 1 : 0);
+    return result;
+  };
+  const good = await check(markdown, "details");
+  assert.deepEqual(good.Failures, []);
+  assert.equal(good.Status, "PASS");
+  const bad = await check(markdown.replace("1 unique remote jobs added", "2 unique remote jobs added"), "incorrect");
+  assert.equal(bad.Status, "FAIL");
+  assert.equal(bad.Failures.length, 1);
+  assert.match(bad.Failures[0], /Remote Substack report statistics differ.*1 unique remote jobs added/);
+}
+
 async function main() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "report-test-"));
   try {
@@ -107,6 +186,8 @@ async function main() {
       assert.ok(result.Failures.length > 0, scenario);
       assert.notEqual(result.GeneratedAt, "2000-01-01T00:00:00Z", scenario);
     }
+    await fs.writeFile(manifest, validManifest);
+    await testRemotePublication(root);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
   const catalog = [{ ATS: "workday", CatalogSlug: "one|wd1|jobs", FetchEligible: true }, { ATS: "workday", CatalogSlug: "two|wd1|jobs", FetchEligible: true }];
   const log = { ATS: "workday", CatalogSlug: "one|wd1|jobs", FetchedAt: "2026-09-23T12:00:00Z", Status: "success" };

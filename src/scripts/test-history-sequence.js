@@ -108,7 +108,7 @@ const at = '2024-02-04T10:00:00Z';
 
 // Store the expected first gap beside each write. Hide the suffix in reverse
 // order so every read sees the same original file identities as the writer.
-function series() {
+function series(fault) {
   const s = interrupt(start());
   const { root, day, input: { review }, request, incident, source } = s;
   const jobs = root + '/data/jobs';
@@ -198,12 +198,19 @@ function series() {
     const owned = { id: generation, oldHash: manifest.oldHash, newHash: databaseHash, manifestHash,
       createdAt: at, state: 'owned' };
     const backupState = { lastVerified, operations: [owned] };
+    // Apply the fault before hashing so all references still agree.
+    const mutate = records => {
+      if (fault && correction === fault.correction && records[fault.part])
+        records[fault.part][fault.key] = fault.value;
+    };
+    mutate({ state: backupState, report: status, verification: lastVerified });
     state = digest(backupState);
     const archive = { folder, stateHash: state, databaseHash, fullRestore: true, reportMatches: true, manifestHash: hash(id) };
     const after = { ...before, journalHash: journal, operations: [...before.operations, generation].sort(),
       archives: [...before.archives, id].sort() };
     const closure = { before, after, history: 'PASS', backup: 'PASS', archive,
       generation: { id: generation, databaseHash, manifestHash, companions: { validation } } };
+    mutate({ closure, archive });
     pins.result = add(dir + '/history-result.json', { ...limits, runId, generation, ...(correction ?
       { parent: parent.id, child: id, imported: 1, upload, archive: archive.manifestHash } :
       { kind, package: id, binding: digest(binding), predecessor: incident, status: digest(status),
@@ -229,6 +236,27 @@ function series() {
   review.done = add(day + '/done.json', { request: review.request, readers, candidate,
     reconciliation: review.reconciliation }, 'RECOVERED');
   return { ...s, writes, current };
+}
+
+for (const correction of [false, true]) {
+  const step = correction ? 'correction' : 'repair';
+  const parts = ['report', 'verification', 'closure', 'archive'];
+  if (correction) parts.push('state');
+  for (const part of parts) {
+    for (const [key, value] of Object.entries({ scope: 'fixture', Simulation: true, simulated: true })) {
+      test(step + ' rejects ' + key + ' on the ' + part + ' with matching hashes', () => {
+        const s = series({ correction, part, key, value });
+        const r = compareHistory(s.input);
+        assert.equal(r.state, 'BACKUP_REQUIRED');
+        assert.equal(r.history, 'ACCEPTED');
+        assert.equal(r.steps.length, correction ? 2 : 1);
+        assert.equal(r.steps.at(-1).backup, undefined);
+        assert.equal(r.reader.sha256, s.input.review.prior.sha256);
+        assert.deepEqual(compareHistory(s.input), r);
+        assert.throws(() => archivedHistory(s), /Scoped backup evidence/);
+      });
+    }
+  }
 }
 
 test('two releases, two imports and a separate closure preserve the source', () => {
@@ -419,4 +447,36 @@ test('a broken receipt stops comparison before a later malformed status', () => 
   assert.equal(r.state, 'RELEASE_REQUIRED');
   assert.equal(r.evidence, 'released.json');
   assert.equal(r.reader.sha256, s.input.review.prior.sha256);
+});
+
+// Exercise the archived history reader directly. This fixture has no approved
+// publication receipt and cannot pass the separate certificate allowlist.
+function archivedHistory(s, omitCorrection = false) {
+  const { root, source, incident, current, input: { review } } = s;
+  const read = name => JSON.parse(fs.readFileSync(name));
+  const ledger = run => root + '/operation-' + run;
+  const closure = run => read(ledger(run) + '/history-backup-closure.json');
+  const original = { report: review.source, backupReport: review.original };
+  const key = 'history-backup-closure.json';
+  const interruptHash = put(ledger(incident) + '/' + key, { after: closure(review.repair.run).before });
+  const ledgers = [review.repair, review.correction].map(({ run }) => {
+    const dir = ledger(run);
+    const names = fs.readdirSync(dir, { recursive: true }).sort()
+      .filter(name => fs.lstatSync(dir + '/' + name).isFile());
+    return { run, hash: digest(names.map(name => [name, hash(fs.readFileSync(dir + '/' + name))])) };
+  });
+  const report = review.correction.run;
+  const archive = { report, state: closure(report).archive.stateHash,
+    folder: root + '/archive/' + current.id, verifiedAt: at };
+  const baseline = s.request.base;
+  if (omitCorrection) ledgers.pop();
+  const proof = { source, incident, current, original, interrupt: { [key]: interruptHash }, ledgers, archive, baseline };
+  return require('../lib/daily/published-recovery').history({ root, baseline }, current, proof);
+}
+
+test('archived correction requires the named report inside the verified ledgers', () => {
+  const clean = archivedHistory(series());
+  assert.equal(clean.state, 'RECOVERED');
+  assert.equal(clean.original, 'NOT_RUN');
+  assert.throws(() => archivedHistory(series(), true), /Missing archived correction report/);
 });

@@ -2,8 +2,8 @@
 const assert = require('node:assert/strict'),
   path = require('node:path'),
   fs = require('node:fs');
-const { file, json, present, sha } = require('../fixture-trend-contract');
-const { verify, uuid } = require('../release-evidence');
+const { directory, file, json, present, sha } = require('../fixture-trend-contract');
+const { verify, uuid, releaseFiles } = require('../release-evidence');
 const daily = require('../daily-history-backup');
 const files = require('../history-backup-files');
 const { policyFor } = require('./settings');
@@ -29,6 +29,7 @@ function idle(root, owner) {
   }
 }
 function continuity(v, previous) {
+  requireUnscoped(v);
   const c = v.continuity;
   assert.equal(v.format, 'v2');
   assert.equal(v.status, 'passed');
@@ -53,6 +54,7 @@ async function discover(root, site, previous) {
     v = json(s.validationPath);
   assert.equal(j.state, 'accepted');
   assert.match(s.generation, uuid);
+  checkListingCount(v.latest.good_postings, s.listingCount);
   assert(!s.unaccepted.some((x) => x.state !== 'excluded'), 'Unaccepted dated package');
   assert.equal(s.sourceHashes[upload], file(j.root + '/latest/' + upload).sha256);
   assert.equal(await require('../package-status').packageIdentity(j.root + '/latest'), s.packageId);
@@ -76,7 +78,7 @@ async function discover(root, site, previous) {
   }
   return result;
 }
-const { link } = require('./evidence');
+const { link, releasedClosure, requireUnscoped, checkArchiveScope, checkListingCount } = require('./evidence');
 const waiver = require('./waived-backup');
 async function backup(root, current, run) {
   if (waiver.match(current)) {
@@ -93,21 +95,42 @@ async function backup(root, current, run) {
   const supplement = require('./backup-only');
   const reviewed = supplement.match(current);
   if (reviewed) supplement.check(root, current);
-  const d = recovered ? recovery.check(root, current).report : json(reports + 'daily-history-backup.json');
+  const correction = recovered && recovery.check(root, current);
+  const d = recovered ? correction.report : json(reports + 'daily-history-backup.json');
   // The reader follows the original feed run. The backup follows the correction.
   assert.equal(recovered ? recovery.source : d.RunId, run);
   assert.equal(d.Imported, 1);
   const r = ['PASS', 'UNCHANGED'].includes(d.Backup) ? d : json(reports + 'history-backup-only.json');
-  const b = link(current, d, r),
+  // The reconciliation binds a maintenance status to its own operation.
+  // The source check above separately binds the reader to the failed refresh.
+  const b = link(current, d, r, d.RunId),
     folder = b.folder;
   assert.equal(path.dirname(folder), daily.DRIVE + '/Public Job Feed Archives/daily-history-v1');
   assert.match(path.basename(folder), /^daily-\d{8}T\d{9}Z-[a-f0-9-]{36}$/);
   const state = base + '/history/daily-backup-state.json';
-  assert(await daily.probeDrive(root));
-  assert.deepEqual(json(state).lastVerified, b);
+  async function checkState() {
+    assert(await daily.probeDrive(root));
+    const saved = json(state);
+    requireUnscoped(saved);
+    assert.deepEqual(saved.lastVerified, b);
+  }
+  await checkState();
+  // An ordinary success must match the original release, even before the
+  // supervisor has saved its first backup.json. A later supplement has its own proof.
+  let original;
+  if (!reviewed && r === d) {
+    const closed = recovered ? correction.proof :
+      releasedClosure(root, current, run, json(reports + 'refresh-run.json'));
+    assert.equal(closed.backup, d.Backup);
+    original = closed.archive;
+    assert(original, 'Missing backup evidence');
+  }
   const v = await files.verifyBundle(folder),
     audit = v.proof.audit;
-  assert(!v.proof.scope);
+  const validation = base + '/history/validation.json';
+  assert.equal(file(validation).sha256, current.validation);
+  checkArchiveScope(v, json(validation));
+  checkListingCount(audit.latest.good_postings, current.count);
   assert.deepEqual(
     [
       v.generation,
@@ -115,9 +138,8 @@ async function backup(root, current, run) {
       v.latestSnapshot,
       v.proof.verifiedAt,
       audit.latest.snapshot_id,
-      +audit.latest.good_postings,
     ],
-    [b.generation, b.databaseHash, b.snapshot, b.verifiedAt, current.id, current.count],
+    [b.generation, b.databaseHash, b.snapshot, b.verifiedAt, current.id],
   );
   assert.deepEqual(audit.errors, []);
   assert.deepEqual(audit.pending_snapshots, []);
@@ -136,8 +158,7 @@ async function backup(root, current, run) {
     assert.equal(members.get('snapshots/' + n), h);
   assert.equal(members.get('metadata/accepted-operation.json'), current.journal);
   assert.equal(members.get('metadata/validation'), current.validation);
-  assert(await daily.probeDrive(root));
-  assert.deepEqual(json(state).lastVerified, b);
+  await checkState();
   const archive = {
     folder,
     manifest: file(folder + '/manifest.json').sha256,
@@ -147,6 +168,13 @@ async function backup(root, current, run) {
     generation: b.generation,
     report: r.RunId,
   };
+  if (original) {
+    assert.deepEqual(
+      [folder, archive.manifest, archive.proof, archive.state, v.files.length],
+      [original.folder, original.manifestFileHash, original.verificationHash, original.stateHash, original.members],
+      'Backup evidence differs from the released archive',
+    );
+  }
   if (reviewed) {
     const work = await daily.historyFiles({ database: db, stateFile: state });
     const proof = supplement.pending({ root }, current, path.dirname(folder), work);
@@ -157,6 +185,41 @@ async function backup(root, current, run) {
   }
   return archive;
 }
+// Observe the producer's operation before admission can wait. Admission
+// verifies the outputs. Keep those exact files and absences through selection.
+function pinRelease(root, watch) {
+  const reports = root + '/data/jobs/reports/';
+  const report = reports + 'refresh-run.json';
+  const refresh = present(report) ? json(report) : null;
+  const op = refresh?.OwnershipRelease?.OperationId;
+  if (!refresh?.OwnershipRelease) {
+    // A rehearsal without a producer cannot stand in for an admitted operation.
+    return accepted => assert.equal(accepted.op, undefined, 'Missing release operation');
+  }
+  assert.match(op, uuid);
+  assert.match(refresh.RunId, uuid);
+  const ledger = root + '/operation-' + op;
+  directory(ledger);
+  watch(ledger);
+  for (const name of ['daily-plan', 'released', 'release-intent', 'selection-ready', 'release-failed', 'recovery'])
+    watch(ledger + '/' + name + '.json');
+  const { selection, terminal, health } = releaseFiles(root, op, refresh.RunId);
+  for (const name of [...selection, ...terminal, health]) watch(name);
+
+  return ({ current, run, op: acceptedOp }, request) => {
+    assert.equal(acceptedOp, op, 'Release operation changed');
+    assert.equal(run, refresh.RunId, 'Release run changed');
+    const plan = json(ledger + '/daily-plan.json');
+    assert.deepEqual([plan.request, plan.run], [request, run], 'Release plan changed');
+    // Reviewed interruptions have separate successor evidence. They must never
+    // acquire an ordinary release by ignoring the original recovery record.
+    for (const recovery of [require('./backup-only'), waiver]) {
+      if (recovery.match(current)) return recovery.check(root, current);
+    }
+    releasedClosure(root, current, run, refresh);
+  };
+}
+
 async function accepted(c, request, requestHash) {
   const root = c.root;
   idle(root);
@@ -168,6 +231,7 @@ async function accepted(c, request, requestHash) {
     ? await supplement.admission(root, current, request, requestHash)
     : await verify(root, 'persistent', current.id);
   assert(!r.simulated);
+  assert.match(r.op, uuid, 'Missing release operation');
   const ledger = root + '/operation-' + r.op,
     plan = json(ledger + '/daily-plan.json');
   assert.deepEqual([plan.request, plan.run, r.upload], [requestHash, r.run, current.upload]);
@@ -204,7 +268,7 @@ async function verifyRecoveryPair(c, current) {
   const saved = waiver.check(c.root, current);
   const { input, decision } = saved;
   const script = c.site + '/scripts/compare-shadow-backup.mjs';
-  const expected = '8eb36c444bc992b1585f89b0ad3c67c61ad1417b97f8ef880cf7eaf613c86aa4';
+  const expected = '4e0824e07cd2b147e6b18c334fd1c0f1ae65abc603651f007295cd452667ccc5';
   assert.equal(fs.realpathSync(script), script);
   assert.equal(file(script).sha256, expected, 'Unreviewed Site recovery reader');
   const { compare } = await import(script);
@@ -224,4 +288,4 @@ async function verifyRecoveryPair(c, current) {
   idle(c.root);
   return advice;
 }
-module.exports = { verifyRecoveryPair, discover, accepted, idle, backup, link, continuity, upload, review, summary };
+module.exports = { pinRelease, verifyRecoveryPair, discover, accepted, idle, backup, link, continuity, upload, review, summary };

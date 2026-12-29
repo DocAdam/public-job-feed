@@ -85,21 +85,50 @@ function deliveryPin(dir, expected) {
   return ref;
 }
 
-function checkedDelivery(dir, ref, packageId, manifestSha256) {
+// A recorded decline closes a delivery. On a later mount, compare the three
+// recorded device numbers together and the three current numbers together.
+// The accepted audit is independently bound by the owner's decline. Active
+// deliveries, recovery and new selections never supply this context.
+function historicalLocation(dir, ref, saved, observed, where, closed) {
+  const recorded = saved.auditPin.device;
+  if (!closed || recorded === observed.device) return { auditPin: observed, where };
+  assert.deepEqual(closed.deliveryPin, ref);
+  assert.equal(closed.accepted.reference, dir + '/accepted.json');
+  const accepted = pinned(closed.accepted);
+  assert.deepEqual(accepted.auditPin, saved.auditPin);
+  assert.equal(accepted.current.id, saved.packageId);
+  assert.equal(accepted.current.upload, saved.csv);
+  assert.match(saved.packageId, /^\d{8}-\d{4}$/);
+  const dated = closed.root + '/data/jobs/gsheet-package/' + saved.packageId;
+  assert.equal(observed.reference, dated + '/' + summary);
+  assert(Number.isSafeInteger(recorded) && recorded > 0);
+  const live = fs.statSync(closed.root).dev;
+  assert.equal(fs.statSync(dir).dev, live);
+  assert.equal(observed.device, live);
+  const original = ([device, ...rest]) => {
+    assert.equal(device, String(live));
+    return [String(recorded), ...rest];
+  };
+  return {
+    auditPin: { ...observed, device: recorded },
+    where: { ...where, linkId: original(where.linkId), targetId: original(where.targetId) },
+  };
+}
+
+function checkedDelivery(dir, ref, packageId, manifestSha256, closed) {
   assert(ref, 'Missing delivery receipt');
   const saved = pinned(deliveryPin(dir, ref));
   const { target, auditPin, csv } = saved;
   assert.equal(fs.realpathSync(auditPin.reference), auditPin.reference);
-  assert.deepEqual(
-    { reference: auditPin.reference, ...file(auditPin.reference) },
-    auditPin,
-    'Dated audit changed',
-  );
+  const fileBefore = file(auditPin.reference);
+  const observed = { reference: auditPin.reference, ...fileBefore };
   const handoff = dir + '/delivery';
   const where = location(handoff, target);
+  const checked = historicalLocation(dir, ref, saved, observed, where, closed);
+  assert.deepEqual(checked.auditPin, auditPin, 'Dated audit changed');
   assert.deepEqual(
     saved,
-    { ...where, packageId, manifestSha256, auditPin, csv },
+    { ...checked.where, packageId, manifestSha256, auditPin, csv },
     'Delivery identity changed',
   );
   const m = pinned({ reference: target + '/handoff.json', sha256: manifestSha256 });
@@ -117,6 +146,7 @@ function checkedDelivery(dir, ref, packageId, manifestSha256) {
   const summaryBytes = read('private/url-check-summary.json', auditPin.sha256);
   const csvBytes = read('consumer/' + upload, csv);
   assert.deepEqual(location(handoff, target), where);
-  return { manifest: m, auditPin, audit: JSON.parse(summaryBytes).DailyPolicy, csvBytes };
+  assert.deepEqual(file(observed.reference), fileBefore, 'Dated audit changed during delivery check');
+  return { manifest: m, auditPin: observed, audit: JSON.parse(summaryBytes).DailyPolicy, csvBytes };
 }
 module.exports = { upload, review, summary, datedAudit, recordDelivery, deliveryPin, checkedDelivery };

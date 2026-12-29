@@ -50,16 +50,21 @@ function privateInput(c, ref) {
     'Unprotected evidence file',
   );
 }
-function policyFor(c) {
+function policyFor(c, watch = () => {}) {
+  watch(c.policy.reference);
   const policy = pinned(c.policy);
   if (policy.version === 2) {
-    for (const ref of [c.policy, policy.original, policy.authority, policy.sourceCsv]) privateInput(c, ref);
-    for (const r of policy.reviewOnly) if (r.resolution) privateInput(c, r.resolution);
+    const check = ref => {
+      watch(ref.reference);
+      privateInput(c, ref);
+    };
+    for (const ref of [c.policy, policy.original, policy.authority, policy.sourceCsv]) check(ref);
+    for (const r of policy.reviewOnly) if (r.resolution) check(r.resolution);
     const rules = require('./corrections').open(policy);
     const seen = new Map();
     for (const ref of [policy.sourceCsv, ...rules.flatMap((r) => r.provenance)]) {
       if (!seen.has(ref.reference)) {
-        privateInput(c, ref);
+        check(ref);
         seen.set(ref.reference, file(ref.reference).sha256);
       }
       assert.equal(seen.get(ref.reference), ref.sha256, 'Changed correction evidence');
@@ -68,7 +73,10 @@ function policyFor(c) {
   }
   validate(policy);
   for (const r of policy.records)
-    for (const ref of r.provenance) assert.equal(file(ref.reference).sha256, ref.sha256);
+    for (const ref of r.provenance) {
+      watch(ref.reference);
+      assert.equal(file(ref.reference).sha256, ref.sha256);
+    }
   return policy;
 }
 function grant(root, scope) {

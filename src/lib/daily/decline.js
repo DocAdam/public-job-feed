@@ -98,13 +98,14 @@ function verify(c, last, base, prior, selected) {
   assert.equal(saved.current.handoff, dir + '/delivery');
   assert.equal(d.comparison.sha256, saved.comparison);
   check(d.comparison, saved.work + '/qa.json');
-  const delivery = checkedDelivery(dir, d.deliveryPin, base.id, d.manifestSha256);
+  const closed = { root: c.root, accepted: d.accepted, deliveryPin: d.deliveryPin };
+  const delivery = checkedDelivery(dir, d.deliveryPin, base.id, d.manifestSha256, closed);
   assert.equal(delivery.manifest.handoffId, d.handoffId);
   assert.deepEqual(delivery.audit, saved.audit);
   assert.equal(digest(saved.audit), d.auditDigest);
   const { rows } = parseCsvRecords(delivery.csvBytes.toString());
   const links = rows.flatMap(routes);
   assert.deepEqual([rows.length, links.length, digest(links)], [base.count, d.applicationRoutes, d.routeHash]);
-  return { sha256: c.declinedPublications[day], recordedAt: d.recordedAt };
+  return { sha256: c.declinedPublications[day], recordedAt: d.recordedAt, closed };
 }
 module.exports = { checkProfile, assertOpen, verify };

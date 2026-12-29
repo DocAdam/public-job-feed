@@ -360,8 +360,22 @@ async function forReader(scope) {
   if (fixed.current.simulated) console.error('Offline simulation only. Do not publish or upload.');
   return { ...fixed, ...fixed.current, pending: false };
 }
+// Ordinary and pending commands run once. Only the selected daily view may advance.
+async function readFor(scope, read) {
+  const host = fromRoot();
+  if (!isPrivate(host) && process.env.PJF_DAILY_POLICY !== '1' && present(path.join(host, '.gdj-daily.json'))) {
+    return require('./daily/read-edition').readEdition(host, read);
+  }
+  const selection = await forReader(scope);
+  const result = await read(selection);
+  if (selection && !selection.pending) await selection.check();
+  return result;
+}
+
 function derivative(selection, requested) {
   const parent = path.join(selection.exportsDir || path.join(control(selection.host).base, 'exports'),selection.op);
+  const dest = requested && path.resolve(requested);
+  if (dest) assert.equal(path.dirname(dest), parent, 'Output generation differs from selection');
   if (!present(parent)) {
     try {
       fs.mkdirSync(parent, { mode: 0o700 });
@@ -371,8 +385,6 @@ function derivative(selection, requested) {
   }
   directory(parent);
   if (!requested) return fs.mkdtempSync(path.join(parent, 'read-'));
-  const dest = path.resolve(requested);
-  assert.equal(path.dirname(dest), parent, 'Output generation differs from selection');
   fs.mkdirSync(dest, { mode: 0o700 });
   return dest;
 }
@@ -381,6 +393,7 @@ module.exports = {
   prepare,
   publish,
   forReader,
+  readFor,
   derivative,
   checkWriterRoot,
   startPrivateRun,

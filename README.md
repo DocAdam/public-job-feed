@@ -65,3 +65,9 @@ Use Node.js 26.x with the dependencies from the lockfile. In a source checkout w
 The streaming export test (`npm run jobs:test-streaming-export-phase-1`) also reads `data/jobs/public/public-job-feed-latest-summary.json` before and after the dry run to detect any change. It fails if the file is absent. The full `npm test` suite requires a prepared local catalog, watchlist and package data. These operational inputs stay outside this distribution. Do not use a live refresh to set up the tests.
 
 The employment examples retain the source URLs and observation dates. Contact addresses use example values. The fixture manifest records the resulting file hashes. The metadata test uses a synthetic provenance value.
+
+### Optional historical replay
+
+The December 17 replay requires the original private acceptance record, operation ledger, six saved batches and both reviewed receipts. Set `GDJ_DEC17_RECEIPTS` to the absolute path of one owner-only directory containing `matrix.json` and `sources.json`. The test checks their hashes and reads the operation ID from the verified acceptance record. It stops if the inputs are absent or changed. A public checkout alone cannot run this replay.
+
+The distribution keeps example device settings and example IDs for installation-specific recovery checks. It cannot replace a configured installation or authorize a recovery.

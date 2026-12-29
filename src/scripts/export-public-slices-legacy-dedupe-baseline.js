@@ -54,7 +54,7 @@ async function main() {
   const manifest = JSON.parse(await fs.readFile(path.join(runDir, "manifest.json"), "utf8"));
   const slices = manifest.Profile === "full" ? fullSlices : ["deduped-top"];
   const db = new Database(path.join(runDir, "run-store.sqlite"), { readonly: true });
-  const headers = [...manifest.Headers, "DedupeSelected", "DedupeSelectionReason", "DedupeGroupSize"];
+  const { dedupedHeaders: headers } = require("../lib/job-export");
   const dedupedDir = manifest.Profile === "full" ? path.join(outputDir, "slices", "deduped") : outputDir;
   try {
     await ensureDir(dedupedDir); const summaries = [];

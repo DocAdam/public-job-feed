@@ -74,6 +74,20 @@ async function main([fd, action = 'run', ...args]) {
     };
     console.error(error);
   }
+  if (action === 'status' && !result.startAssessment)
+    result.startAssessment = { state: 'INCOMPLETE', missed: null };
+  if (action === 'status' && (code === 3 || result.state === 'QUALITY_REVIEW_REQUIRED')) {
+    const advice = await require('../lib/daily/attempt-advice').explain(c);
+    if (advice) result.attemptAdvice = advice;
+  }
+  const noticeId = randomUUID();
+  if (action === 'status' && c.startReview?.simulation) {
+    result.simulatedDelivery = require('../lib/daily/simulated-delivery').review(
+      c,
+      result.startAssessment,
+      noticeId,
+    );
+  }
   const notice = {
     at: new Date().toISOString(),
     command: action,
@@ -81,7 +95,7 @@ async function main([fd, action = 'run', ...args]) {
     elapsedMs: Math.round(performance.now() - started),
     exit: code,
   };
-  record(c.state + '/notice-' + randomUUID() + '.json', notice);
+  record(c.state + '/notice-' + noticeId + '.json', notice);
   console.log(JSON.stringify(notice));
   process.exitCode = code;
 }

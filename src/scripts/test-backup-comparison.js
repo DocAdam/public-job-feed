@@ -20,8 +20,9 @@ function example(id = '20240304-1000') {
   const continuity = { version: 1, unresolved: 0, mapped: 3, base_generation: randomUUID(), timeline_sha256: hash('timeline') };
   const audit = { format: 'v2', latest: { snapshot_id: id, good_postings: '3' }, continuity, errors: [], pending_snapshots: [] };
   const sources = { root: '/fixture', files: {}, ids: [id], allIds: [id], skipped: [] };
-  const journal = { id: generation, state: 'accepted', newHash: database, sources };
   const validation = { status: 'passed', generation, database_sha256: database, source_manifest_hash: digest(sources), ...audit };
+  const journal = { id: generation, state: 'accepted', newHash: database, sources,
+    companions: { validation: { newHash: digest(validation) } } };
   const current = { id, ids: [id], count: 3, generation, database, continuity,
     journal: digest(journal), validation: digest(validation) };
   const bundle = { snapshot: id, databaseHash: database, generation, status: 'PASS', verifiedAt: earlier,
@@ -80,10 +81,98 @@ test('only a distinct later backup can cover an import with failed or skipped ba
   }
 });
 
+test('the import mode must be valid before evaluating any backup supplement', async () => {
+  for (const original of ['PASS', 'SKIPPED', 'FAILED']) {
+    const input = example();
+    if (original !== 'PASS') supplement(input, original);
+    const d = input.records.historyBackup;
+    d.Mode = 'UPDATE_AND_BACKUP';
+    assert.equal((await compareBackup(input)).saved, 'PASS');
+    for (const mode of ['BACKUP_ONLY', 'other', '', null]) {
+      d.Mode = mode;
+      assert.equal((await compareBackup(input)).state, 'SAVED_REQUIRED', String(mode));
+    }
+  }
+});
+
 function recordsTime(input, at) {
   input.records.backupState.lastVerified.verifiedAt = at;
   return at;
 }
+
+async function expectSavedHold(input, fixture) {
+  const r = await compareBackup(input, fixture);
+  assert.equal(r.state, 'SAVED_REQUIRED');
+  assert.equal(r.saved, 'UNVERIFIED');
+  assert.equal(r.next, 'Compare history and backup records for this generation.');
+  assert.deepEqual(r.prior, input.prior);
+  assert.deepEqual([r.drive, r.archive, r.freshRestore], ['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE']);
+  assert.equal(r.verifiedAt, undefined);
+  assert.equal(r.backupRun, undefined);
+}
+
+for (const id of ['20261219-1020', '20240304-1000']) {
+  for (const change of ['missing link', 'wrong hash']) {
+    test('journal must bind the selected validation for ' + id + ' - ' + change, async () => {
+      const input = example(id);
+      const { journal, validation } = input.records;
+      const link = journal.companions.validation;
+      if (change === 'missing link') delete journal.companions.validation;
+      else link.newHash = hash('another validation');
+      // Both files still have their own correct hashes.
+      input.current.journal = digest(journal);
+      assert.equal(digest(validation), input.current.validation);
+      const before = structuredClone(input);
+      let probes = 0;
+      const root = fs.mkdtempSync(fs.realpathSync(os.tmpdir()) + '/validation-link-');
+      await expectSavedHold(input, { root, async probe() { probes++; return null; } });
+      assert.equal(probes, 0);
+      assert.deepEqual(input, before);
+      journal.companions.validation = { newHash: input.current.validation };
+      input.current.journal = digest(journal);
+      const restored = await compareBackup(input);
+      assert.deepEqual([restored.state, restored.saved, restored.drive], ['DRIVE_UNAVAILABLE', 'PASS', 'UNAVAILABLE']);
+    });
+  }
+}
+
+test('saved validation markers stop comparison before the drive check', async () => {
+  for (const flag of ['scope', 'Simulation', 'simulation', 'simulated']) {
+    const input = example();
+    input.records.validation[flag] = flag === 'scope' ? 'fixture' : true;
+    input.current.validation = input.records.journal.companions.validation.newHash = digest(input.records.validation);
+    input.current.journal = digest(input.records.journal);
+    await expectSavedHold(input);
+  }
+});
+
+test('saved backup times require complete, valid timestamps on both reports and verification', async () => {
+  for (const status of ['PASS', 'FAILED', 'SKIPPED']) {
+    const input = example();
+    if (status !== 'PASS') supplement(input, status);
+    const { records } = input;
+    const report = records.supplement || records.historyBackup;
+    const proof = report.LastVerified;
+    const state = records.backupState.lastVerified;
+    for (const original of new Set([records.historyBackup, report])) {
+      const at = original.GeneratedAt;
+      for (const invalid of [[at], at.slice(0, 19), at.slice(0, 10), '1970', null]) {
+        original.GeneratedAt = invalid;
+        await expectSavedHold(input);
+      }
+      original.GeneratedAt = at;
+    }
+    const verified = proof.verifiedAt;
+    for (const invalid of [[verified], '1970', 0, '2024-02-30T01:00:00Z', '2024-03-03T24:00:00Z']) {
+      proof.verifiedAt = state.verifiedAt = invalid;
+      await expectSavedHold(input);
+    }
+    for (const valid of ['2024-03-04T11:59:00Z', '2024-03-04T05:59:00.125-06:00', verified]) {
+      proof.verifiedAt = state.verifiedAt = valid;
+      assert.equal((await compareBackup(input)).saved, 'PASS');
+    }
+  }
+});
 
 function savedClosure(input) {
   const b = input.records.backupState.lastVerified;
@@ -103,6 +192,82 @@ function unchanged(input) {
   input.closure.before.archives = [...input.closure.after.archives];
 }
 
+for (const target of ['closure', 'archive']) {
+  test('marked ' + target + ' cannot support a saved backup', async () => {
+    for (const flag of ['scope', 'Simulation', 'simulated']) {
+      for (const route of ['PASS', 'UNCHANGED', 'FAILED', 'SKIPPED', 'PACKAGE_CORRECTION']) {
+        const input = example();
+        if (route === 'UNCHANGED') unchanged(input);
+        else if (route === 'PACKAGE_CORRECTION') correction(input);
+        else {
+          if (route !== 'PASS') supplement(input, route);
+          input.closure = savedClosure(input);
+        }
+        const record = target === 'closure' ? input.closure : input.closure.archive;
+        const label = route + ' ' + flag;
+        assert.equal((await compareBackup(input)).saved, route === 'UNCHANGED' ? route : 'PASS', label);
+        record[flag] = true;
+        // Matching current and previous archives must not legitimize a simulation.
+        if (input.previous && target === 'archive') input.previous.archive[flag] = true;
+        const r = await compareBackup(input);
+        assert.equal(r.saved, 'UNVERIFIED', label);
+        assert.equal(r.state, 'SAVED_REQUIRED', label);
+        assert.deepEqual(r.prior, input.prior);
+        assert.equal(r.original.backup, input.records.historyBackup.Backup);
+        assert.deepEqual([r.drive, r.archive, r.freshRestore], ['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE']);
+      }
+    }
+  });
+}
+
+test('the original identity must match before recommending or accepting a later backup', async () => {
+  for (const outcome of ['PASS', 'FAILED', 'SKIPPED']) {
+    const input = example();
+    const { current, records, prior } = input;
+    const original = records.historyBackup;
+    if (outcome !== 'PASS') supplement(input, outcome);
+    Object.assign(original, { PackageRun: current.id, Generation: current.generation, DatabaseHash: current.database });
+    assert.equal((await compareBackup(input)).saved, 'PASS');
+    const conflicts = { Generation: randomUUID(), DatabaseHash: hash('old'), PackageRun: prior.id };
+    for (const [field, other] of Object.entries(conflicts)) {
+      const correct = original[field];
+      for (const wrong of [null, '', other]) {
+        original[field] = wrong;
+        const r = await compareBackup(input);
+        assert.equal(r.state, 'SAVED_REQUIRED', field);
+        assert.equal(r.saved, 'UNVERIFIED');
+        assert.equal(r.original.backup, outcome);
+        assert.deepEqual(r.prior, prior);
+        if (records.supplement) {
+          const missing = structuredClone(input);
+          delete missing.records.supplement;
+          assert.equal((await compareBackup(missing)).state, 'SAVED_REQUIRED', field);
+        }
+      }
+      original[field] = correct;
+    }
+  }
+});
+
+test('saved success requires an empty warning list on the effective report', async () => {
+  for (const status of ['PASS', 'UNCHANGED']) {
+    const input = example();
+    if (status === 'UNCHANGED') unchanged(input);
+    const report = input.records.historyBackup;
+    assert.equal((await compareBackup(input)).saved, status);
+    for (const warnings of [['Retention stopped'], null, '', undefined]) {
+      if (warnings === undefined) delete report.Warnings;
+      else report.Warnings = warnings;
+      const r = await compareBackup(input);
+      assert.equal(r.saved, 'UNVERIFIED');
+      assert.equal(r.state, 'SAVED_REQUIRED');
+      assert.equal(r.next, 'Compare history and backup records for this generation.');
+      assert.equal(r.original.backup, status);
+      assert.deepEqual(r.prior, input.prior);
+    }
+  }
+});
+
 test('unchanged requires the exact previously verified bundle', async () => {
   const input = example();
   unchanged(input);
@@ -119,6 +284,49 @@ function correction(input) {
     PackageRun: input.current.id, Generation: input.current.generation, DatabaseHash: input.current.database });
   input.closure = savedClosure(input);
 }
+
+for (const [name, change] of [
+  ['matching identity', null],
+  ['different generation', (d) => d.Generation = randomUUID()],
+  ['different database', (d) => d.DatabaseHash = hash('other')],
+  ['missing generation', (d) => delete d.Generation],
+  ['missing database', (d) => delete d.DatabaseHash],
+  ['different selected generation', (_, input) => input.current.generation = randomUUID()],
+  ['different selected database', (_, input) => input.current.database = hash('other')],
+]) {
+  test('failed correction advice with ' + name, async () => {
+    const input = example();
+    correction(input);
+    delete input.closure;
+    const report = input.records.historyBackup;
+    Object.assign(report, { History: 'FAILED', Backup: 'NOT_RUN' });
+    if (change) change(report, input);
+    const before = structuredClone(input);
+    const result = await compareBackup(input);
+    assert.equal(result.state, change ? 'SAVED_REQUIRED' : 'HISTORY_REQUIRED');
+    assert.equal(result.next, change
+      ? 'Compare history and backup records for this generation.'
+      : 'Check the history failure before evaluating backup coverage.');
+    assert.equal(result.saved, 'UNVERIFIED');
+    assert.equal(result.backupRun, undefined);
+    assert.deepEqual(result.original, { history: 'FAILED', backup: 'NOT_RUN' });
+    assert.deepEqual(result.prior, before.prior);
+    assert.deepEqual(input, before);
+  });
+}
+
+test('an extra operation link cannot describe an original, correction or supplement', async () => {
+  for (const kind of ['original', 'correction', 'supplement']) {
+    const input = example();
+    if (kind === 'correction') correction(input);
+    const d = kind === 'supplement' ? supplement(input) : input.records.historyBackup;
+    assert.equal((await compareBackup(input)).saved, 'PASS');
+    for (const value of [randomUUID(), '', null]) {
+      d.RepairOfRunId = value;
+      assert.equal((await compareBackup(input)).state, 'SAVED_REQUIRED', kind);
+    }
+  }
+});
 
 test('an importing correction requires its own new archive and a saved full restore', async () => {
   for (const mutate of [
@@ -165,7 +373,7 @@ test('check the external identity and distinguish an empty drive from a verified
   assert.equal(absent.state, 'DRIVE_UNAVAILABLE');
 });
 
-async function bundled(id, kind = 'ordinary') {
+async function bundled(id, kind = 'ordinary', validationMarker = {}) {
   const input = example(id);
   const { records, current } = input;
   const fixture = drive();
@@ -184,7 +392,7 @@ async function bundled(id, kind = 'ordinary') {
     write(packages + '/' + id + '/' + name, 'Title\nAlpha\nBeta\nGamma\n');
   }
   const sources = await require('../lib/job-history-runtime').manifest(packages);
-  const v = records.validation;
+  const v = Object.assign(records.validation, validationMarker);
   if (kind === 'stale-database') v.database_sha256 = hash('different');
   v.source_manifest_hash = digest(sources);
   const { status, generation, database_sha256, source_manifest_hash, ...audit } = v;
@@ -291,6 +499,34 @@ function rewriteBundle(s) {
   a.verificationHash = digest(s.proof);
   fs.writeFileSync(s.folder + '/manifest.json', JSON.stringify(s.manifest));
   fs.writeFileSync(s.folder + '/VERIFIED.json', JSON.stringify(s.proof));
+}
+
+for (const target of ['manifest', 'proof', 'audit']) {
+  test('a marked ' + target + ' cannot verify an archive even with matching hashes', async () => {
+    for (const kind of ['ordinary', 'unchanged']) {
+      for (const flag of ['scope', 'Simulation', 'simulated', 'simulation']) {
+        // Bind the same marker into the stored validation and nested audit before hashing.
+        if (target === 'audit') {
+          const paired = await bundled('20240304-1000', kind, { [flag]: true });
+          assert.equal(paired.proof.audit[flag], true);
+          await expectSavedHold(paired.input, paired.fixture);
+        }
+        // A marker only in the archive must still stop the later archive check.
+        const sample = await bundled('20240304-1000', kind);
+        const { input, fixture } = sample;
+        const record = target === 'audit' ? sample.proof.audit : sample[target];
+        record[flag] = true;
+        rewriteBundle(sample);
+        if (input.previous) input.previous.archive = structuredClone(input.closure.archive);
+        const r = await compareBackup(input, fixture);
+        assert.equal(r.state, 'ARCHIVE_REQUIRED', kind + ' ' + flag);
+        assert.equal(r.next, 'Check the archive membership, source inventory and saved restore audit.');
+        assert.equal(r.saved, input.records.historyBackup.Backup);
+        assert.deepEqual(r.prior, input.prior);
+        assert.deepEqual([r.drive, r.archive, r.freshRestore], ['PASS', 'UNVERIFIED', 'UNAVAILABLE']);
+      }
+    }
+  });
 }
 
 test('a self-consistent stored checksum cannot replace the source bytes', async () => {
@@ -415,4 +651,53 @@ test('an importing correction cannot defer its required new backup', async () =>
   const r = await compareBackup(x);
   assert.equal(r.saved, 'UNVERIFIED');
   assert.equal(r.state, 'SAVED_REQUIRED');
+});
+
+test('only an explicit failed or skipped backup permits a supplement check', async () => {
+  for (const status of [undefined, null, '', 'NOT_RUN', 'UNKNOWN', false, 'FAILED', 'SKIPPED']) {
+    const input = example();
+    const d = input.records.historyBackup;
+    if (status === undefined) delete d.Backup;
+    else d.Backup = status;
+    const allowsSupplement = ['FAILED', 'SKIPPED'].includes(status);
+    const result = await compareBackup(input);
+    assert.equal(result.state, allowsSupplement ? 'BACKUP_REQUIRED' : 'SAVED_REQUIRED', String(status));
+    assert.equal(result.saved, 'UNVERIFIED');
+    assert.deepEqual(result.prior, input.prior);
+    if (!allowsSupplement) continue;
+    for (const state of [undefined, null, {}, { operations: [{ state: 'prepared' }] }, { operations: [], simulated: true }]) {
+      input.records.backupState = state;
+      assert.equal((await compareBackup(input)).state, 'SAVED_REQUIRED');
+    }
+  }
+});
+
+test('a saved archive folder must match the original path exactly', async () => {
+  const missing = example();
+  delete missing.records.historyBackup.LastVerified.folder;
+  delete missing.records.backupState.lastVerified.folder;
+  assert.equal(require('../lib/daily/evidence').resolve(missing.records, missing.current).state, 'MISMATCH');
+  assert.equal((await compareBackup(missing)).state, 'SAVED_REQUIRED');
+  for (const suffix of ['/', '//', '/.', '/nested/..']) {
+    const input = example();
+    const report = input.records.historyBackup;
+    report.LastVerified.folder += suffix;
+    input.records.backupState.lastVerified.folder = report.LastVerified.folder;
+    const result = await compareBackup(input);
+    assert.equal(result.state, 'SAVED_REQUIRED', suffix);
+    assert.equal(result.saved, 'UNVERIFIED');
+  }
+});
+
+test('saved listing totals must be integers or their exact decimal text', async () => {
+  for (const value of [3, '3', '03', '3e0', ' 3', 2, null, [3], undefined]) {
+    const input = example();
+    input.records.validation.latest.good_postings = value;
+    input.current.validation = input.records.journal.companions.validation.newHash = digest(input.records.validation);
+    input.current.journal = digest(input.records.journal);
+    const result = await compareBackup(input);
+    const valid = value === 3 || value === '3';
+    assert.equal(result.state, valid ? 'DRIVE_UNAVAILABLE' : 'SAVED_REQUIRED', JSON.stringify(value));
+    assert.equal(result.saved, valid ? 'PASS' : 'UNVERIFIED');
+  }
 });

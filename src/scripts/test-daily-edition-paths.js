@@ -22,7 +22,7 @@ function scratch(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }
-function fixture(t, day = 'day') {
+function fixture(t, day = 'day', previousMount) {
   const root = scratch(t);
   const dir = root + '/' + day,
     id = '20260605-1234';
@@ -63,9 +63,16 @@ function fixture(t, day = 'day') {
   fs.symlinkSync(path.basename(target), link);
   const digest = sha(JSON.stringify(manifest));
   recordDelivery(dir, target, digest, current, pin);
+  if (previousMount) {
+    // Manufacture the prior mount only in the offline test receipt.
+    const path = dir + '/delivery-pin.json';
+    const receipt = json(path);
+    previousMount(receipt);
+    write(path, JSON.stringify(receipt));
+  }
   const ref = deliveryPin(dir);
   const check = () => checkedDelivery(dir, ref, id, digest);
-  check();
+  if (!previousMount) check();
   return { root, dir, link, target, audit, current, ref, check, digest, pin, value };
 }
 test('dated audit selects the recorded package even with different latest contents', (t) => {
@@ -187,9 +194,10 @@ if (process.env.GDJ_PATH_REPLAY)
     );
   });
 
-test('a decline binds the selected view, delivery, receipt, comparison, audit and routes', (t) => {
+function declineFixture(t, previousMount) {
   const day = '2026-06-05';
-  const { root, dir, current, ref, digest, value } = fixture(t, day);
+  const x = fixture(t, day, previousMount);
+  const { root, dir, current, ref, digest, value } = x;
   const { checkProfile, assertOpen, verify } = require('../lib/daily/decline');
   const { record } = require('../lib/fixture-trend-contract');
   const pin = (reference, data) => ({ reference, sha256: record(reference, data).sha256 });
@@ -205,7 +213,8 @@ test('a decline binds the selected view, delivery, receipt, comparison, audit an
   fs.mkdirSync(work);
   const comparison = pin(work + '/qa.json', {});
   const view = pin(dir + '/view.json', {});
-  const accepted = pin(dir + '/accepted.json', { current: base, audit });
+  const accepted = pin(dir + '/accepted.json', { current: base, audit,
+    ...(previousMount && { auditPin: json(ref.reference).auditPin }) });
   const request = pin(dir + '/request.json', { day });
   const source = pin(dir + '/candidate.json', {
     packageId: base.id, generation: base.generation, database: base.database, listingCount: base.count,
@@ -225,7 +234,7 @@ test('a decline binds the selected view, delivery, receipt, comparison, audit an
     handoffId: 'fixture-handoff', manifestSha256: digest, applicationRoutes: 1,
     routeHash: sha(JSON.stringify(['https://example.invalid/apply'])), auditDigest: sha(JSON.stringify(audit)),
   };
-  const c = { state: root, baseline, version: 2, declinedPublications: {} };
+  const c = { root, state: root, baseline, version: 2, declinedPublications: {} };
   const marker = dir + '/declined.json';
   const set = (patch) => {
     const bytes = JSON.stringify({ ...decision, ...patch });
@@ -236,6 +245,11 @@ test('a decline binds the selected view, delivery, receipt, comparison, audit an
     checkProfile(c);
     return verify(c, { day, dir, done: true }, base, prior, view);
   };
+  return { ...x, c, day, receipt, decision, set, observe, marker, pin, assertOpen, checkProfile };
+}
+
+test('a decline binds the selected view, delivery, receipt, comparison, audit and routes', (t) => {
+  const { c, dir, root, day, receipt, decision, set, observe, marker, pin, assertOpen, checkProfile } = declineFixture(t);
   assert.throws(observe);
   set({});
   assert.equal(observe().sha256, c.declinedPublications[day]);
@@ -265,4 +279,48 @@ test('a decline binds the selected view, delivery, receipt, comparison, audit an
   fs.renameSync(marker, marker + '.saved');
   assert.throws(observe);
   assert.throws(() => assertOpen(c, dir), /declined/);
+});
+
+function priorDevice(record) {
+  const old = record.auditPin.device + 1;
+  record.auditPin.device = old;
+  record.linkId[0] = record.targetId[0] = String(old);
+}
+
+test('restart preserves only the closed, pinned decline and leaves the receipt unchanged', (t) => {
+  const x = declineFixture(t, priorDevice);
+  x.set({});
+  const bytes = fs.readFileSync(x.ref.reference);
+  assert.throws(x.check, /Dated audit changed/);
+  assert.equal(x.observe().sha256, x.c.declinedPublications[x.day]);
+  assert.deepEqual(fs.readFileSync(x.ref.reference), bytes);
+  assert.throws(() => x.assertOpen(x.c, x.dir), /declined/);
+  x.pin(x.dir + '/attempt.json', {});
+  assert.throws(x.observe, /Reconcile/);
+});
+
+for (const [reason, change] of Object.entries({
+  'different link device': p => p.linkId[0] = String(p.auditPin.device + 1),
+  'different target device': p => p.targetId[0] = String(p.auditPin.device + 1),
+  'mixed audit device': p => p.auditPin.device++,
+  'changed inode': p => p.auditPin.inode++,
+  'changed mode': p => p.auditPin.mode++,
+  'changed birth time': p => p.linkId[2] = '0',
+  'changed target time': p => p.targetId[3] = '0',
+  'changed digest': p => p.auditPin.sha256 = sha('other'),
+})) test('restart still refuses ' + reason, (t) => {
+  const x = declineFixture(t, p => { priorDevice(p); change(p); });
+  x.set({});
+  assert.throws(x.observe);
+});
+
+for (const field of ['link', 'target', 'audit']) test('restart refuses replacement of ' + field, (t) => {
+  const x = declineFixture(t, priorDevice);
+  x.set({});
+  assert.equal(x.observe().sha256, x.c.declinedPublications[x.day]);
+  const name = x[field];
+  fs.renameSync(name, name + '.previous');
+  if (field === 'link') fs.symlinkSync(path.basename(x.target), name);
+  else fs.cpSync(name + '.previous', name, { recursive: true });
+  assert.throws(x.observe);
 });

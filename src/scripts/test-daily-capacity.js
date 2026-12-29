@@ -113,10 +113,26 @@ test('check a saved edition, including a recovered backup, before allocating a r
     return s;
   });
   t.mock.method(fs, 'statfsSync', p => ({ bavail: p === low ? 1 : ample.local, bsize: 1 }));
+  // diskGuard reads the history volume asynchronously, independently of the other paths.
+  let historyFree = ample.local;
+  t.mock.method(fs.promises, 'statfs', async p => {
+    assert.equal(p, path.dirname(db));
+    return { bavail: historyFree, bsize: 1 };
+  });
   const run = () => check(c, base);
   const ok = async () => assert.deepEqual(await run(), null);
   const held = async (state = 'PREFLIGHT_REQUIRED') => assert.equal((await run()).state, state);
   await ok();
+  await t.test('low asynchronous history space blocks even when synchronous paths have room', async () => {
+    historyFree = 40 * GiB;
+    const result = await run();
+    assert.equal(result.state, 'CAPACITY_REQUIRED');
+    assert.equal(result.capacity.local, historyFree);
+    historyFree = 1;
+    await held('PREFLIGHT_REQUIRED');
+    historyFree = ample.local;
+    await ok();
+  });
   await t.test('the refresh owner covers both drive discovery and the archive capacity check', async () => {
     const { withOperation } = require('../lib/cooperative-operation');
     const { hasHistoryOwner } = require('../lib/cooperative-history-exec');
@@ -196,7 +212,6 @@ test('check a saved edition, including a recovered backup, before allocating a r
     ['failed restore', folder + '/VERIFIED.json', { ...verified, fullRestore: false }],
     ['changed manifest', folder + '/manifest.json', { ...m, generation: randomUUID() }],
     ['stale consumer', consumer, { ...slice, summary: { scannedRows: 9 } }],
-    ['scope-limited backup', folder + '/VERIFIED.json', { ...verified, scope: 'fixture' }],
     ['truncated export', slice.source.inputPath, '['],
     ['truncated cache', c.state + '/reader-cache-1/public-job-feed-latest.csv', 'C'],
     ['changed consumer bytes', consumer, { ...slice, altered: true }],
@@ -208,6 +223,29 @@ test('check a saved edition, including a recovered backup, before allocating a r
     write(p, original[p]);
     await ok();
   });
+  for (const record of ['manifest', 'proof', 'audit']) {
+    for (const marker of ['scope', 'Simulation', 'simulation', 'simulated']) {
+      await t.test('reject ' + marker + ' on the backup ' + record, async () => {
+        const flag = { [marker]: marker === 'scope' ? 'fixture' : true };
+        const manifest = record === 'manifest' ? { ...m, ...flag } : m;
+        // Keep the proof bound to the manifest so a digest mismatch cannot mask a missed marker.
+        const restore = { ...verified, manifestHash: files.digest(manifest) };
+        if (record === 'proof') Object.assign(restore, flag);
+        if (record === 'audit') restore.audit = { ...verified.audit, ...flag };
+        write(folder + '/manifest.json', manifest);
+        write(folder + '/VERIFIED.json', restore);
+        try {
+          const result = await run();
+          assert.equal(result?.state, 'PREFLIGHT_REQUIRED');
+          assert.match(result.detail, /Scoped backup evidence/);
+        } finally {
+          write(folder + '/manifest.json', m);
+          write(folder + '/VERIFIED.json', verified);
+        }
+        await ok();
+      });
+    }
+  }
   await t.test('preserve only old pending bundles bound to the last completed operation', async () => {
     const prior = '.pending-daily-20261214T120000000Z-' + randomUUID();
     const op = randomUUID();
@@ -262,7 +300,11 @@ test('check a saved edition, including a recovered backup, before allocating a r
   const backupOnly = { ...daily, Mode: 'BACKUP_ONLY', Imported: 0, RunId: randomUUID(),
     DatabaseHash: base.database, Generation: base.generation };
   write(report, { ...daily, Backup: 'FAILED' });
-  write(jobs + '/reports/history-backup-only.json', backupOnly);
+  const supplement = jobs + '/reports/history-backup-only.json';
+  write(supplement, backupOnly);
+  await held();
+  assert.deepEqual(fs.readdirSync(c.state), ['reader-cache-1']);
+  write(supplement, { ...backupOnly, GeneratedAt: new Date(Date.parse(daily.GeneratedAt) + 1).toISOString() });
   await ok();
   assert.deepEqual(fs.readdirSync(c.state), ['reader-cache-1']);
 });

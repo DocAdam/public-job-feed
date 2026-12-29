@@ -74,6 +74,7 @@ async function main() {
 
   try {
     await testFraming(parentPath);
+    await require("./test-streaming-csv-parity").testCsvParity();
     const validStaging = path.join(parentPath, "valid");
     const validRun = runDryRun(validFixture, validStaging);
     assert.equal(validRun.status, 0, validRun.stderr);

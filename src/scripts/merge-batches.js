@@ -2,6 +2,7 @@ const fs = require("fs/promises");
 const { createHash } = require("node:crypto");
 const path = require("path");
 const { rowsToCsv, writeLargeCsvFile } = require("../lib/csv");
+const { replaceWithRelativeSymlink } = require("../lib/replace-relative-symlink");
 const {
   ensureDir,
   iterateStrictLineJsonArrayFile,
@@ -436,12 +437,6 @@ async function writeMergedOutputs(
   await writeTextFile(outputPaths.atsSummaryCsv, rowsToCsv(atsSummaryHeaders, atsSummaryRows));
   await writeJsonFile(outputPaths.atsSummaryJson, atsSummaryRows);
   return canonical;
-}
-
-async function replaceWithRelativeSymlink(linkPath, targetPath) {
-  const relativeTarget = path.relative(path.dirname(linkPath), targetPath);
-  await fs.rm(linkPath, { force: true });
-  await fs.symlink(relativeTarget, linkPath);
 }
 
 async function linkMergedCurrentFeed(outputPaths, skipJson, skipCsv, publicRoot) {

@@ -42,6 +42,7 @@ async function main() {
     discovered: result.raw.totalResults,
     listingPagesFetched: result.raw.listingPagesFetched,
     detailPagesFetched: result.raw.detailPagesFetched,
+    listingErrors: result.raw.listingErrors,
     detailErrors: result.raw.detailErrors,
     partial: result.raw.partial,
     sample: normalized.map((job) => ({

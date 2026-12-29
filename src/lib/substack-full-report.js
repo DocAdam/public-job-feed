@@ -2,7 +2,7 @@ const { normalizeCompanyKey } = require("./company-key");
 const { resolveCompanyDisplayName } = require("./company-display-name");
 const { plainDescription, sheetUrl } = require("./daily-jobs-review");
 const { jobKey } = require("./us-remote-daily-report");
-const { normalizeTitle } = require("./job-titles");
+const { presentationGroups } = require("./report-job-groups");
 const { hasInternationalLocation, locationPlaces } = require("./work-arrangement");
 
 function cleanText(value) {
@@ -129,42 +129,6 @@ function locationRegions(row) {
   return regions;
 }
 
-function presentationFamily(row) {
-  const title = cleanText(row.Title);
-  const language = title.match(/^Content Writer\s+-\s+(.+?)\s+-\s+Remote$/i);
-  if (language) return {
-    key: "content-writer-language-remote",
-    title: "Remote Content Writers — multiple languages",
-    scope: "Multiple countries and languages",
-    qualifier: language[1].toLowerCase(),
-  };
-  const parenthetical = title.match(/^(.+?)\s+\(([^)]+)\)$/);
-  if (parenthetical) return {
-    key: `parenthetical:${normalizeTitle(parenthetical[1])}`,
-    title: `${cleanText(parenthetical[1])} — multiple locations`,
-    scope: "Multiple locations",
-    qualifier: parenthetical[2].toLowerCase(),
-  };
-  return {
-    key: `exact:${normalizeTitle(title)}`,
-    title: `${title} — multiple locations`,
-    scope: "Multiple locations",
-    qualifier: cleanText(row.Location).toLowerCase(),
-  };
-}
-
-function presentationGroups(rows) {
-  const groups = new Map();
-  for (const row of rows) {
-    const family = presentationFamily(row);
-    const key = `${normalizeCompanyKey(displayCompanyName(row))}\u0000${family.key}`;
-    if (!groups.has(key)) groups.set(key, { ...family, rows: [] });
-    groups.get(key).rows.push(row);
-  }
-  return new Map([...groups].filter(([, group]) => group.rows.length > 1
-    && new Set(group.rows.map((row) => presentationFamily(row).qualifier)).size > 1));
-}
-
 function renderJob(row) {
   const title = markdownText(row.Title) || "Untitled role";
   const company = markdownText(displayCompanyName(row)) || "Employer not specified";
@@ -173,20 +137,11 @@ function renderJob(row) {
 }
 
 function renderJobs(rows) {
-  const sorted = newestFirst(rows);
-  const groups = presentationGroups(sorted);
-  const rendered = new Set();
-  return sorted.flatMap((row) => {
-    const family = presentationFamily(row);
-    const key = `${normalizeCompanyKey(displayCompanyName(row))}\u0000${family.key}`;
-    const group = groups.get(key);
-    if (!group) return [renderJob(row)];
-    if (rendered.has(key)) return [];
-    rendered.add(key);
-    const representative = newestFirst(group.rows)[0];
-    const otherLinks = group.rows.filter((item) => item !== representative)
+  return presentationGroups(newestFirst(rows), displayCompanyName).map(({ row, group }) => {
+    if (!group) return renderJob(row);
+    const otherLinks = group.rows.slice(1)
       .map((item, index) => `[Apply ${index + 2}](${applicationUrl(item)})`).join(" · ");
-    return [`- [${markdownText(group.title)}](${applicationUrl(representative)}) — ${markdownText(displayCompanyName(representative))} — ${group.scope} (${group.rows.length} records) · ${otherLinks}`];
+    return `- [${markdownText(group.title)}](${applicationUrl(row)}) — ${markdownText(displayCompanyName(row))} — ${group.scope} (${group.rows.length} records) · ${otherLinks}`;
   });
 }
 

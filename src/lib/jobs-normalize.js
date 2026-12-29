@@ -521,7 +521,11 @@ function normalizeICIMSJob(job, context, titleRecords) {
     title: getFirstText(job.title, job.jobTitle, job.name),
     location: getFirstText(getNestedText(job, ["location"]), job.locationName, job.city, job.jobLocation),
     workplaceType: job.telecommute,
-    sourceLocations: { location: job.location, locationName: job.locationName, city: job.city, jobLocation: job.jobLocation },
+    sourceLocations: {
+      location: job.location, headerLocation: job.headerLocation,
+      headerLocations: job.headerLocations, labeledLocations: job.labeledLocations,
+      locationName: job.locationName, city: job.city, jobLocation: job.jobLocation,
+    },
     department: getFirstText(getNestedText(job, ["department"]), job.departmentName, job.category),
     description: getFirstText(job.description, job.jobDescription, job.overview),
     salary: getFirstText(job.compensation, job.salary, job.pay),
@@ -535,6 +539,10 @@ function normalizeTalentBrewJob(job, context, titleRecords) {
   const normalized = normalizeGenericAtsJob(job, { ...context, ats: "talentbrew" }, titleRecords, {
     title: getFirstText(job.title),
     location: getFirstText(job.location),
+    sourceLocations: {
+      location: job.location, listingLocation: job.listingLocation,
+      listingLocations: job.listingLocations, jobLocation: job.jobLocation,
+    },
     department: getFirstText(job.department),
     description: getFirstText(job.description, job.title),
     salary: getFirstText(job.salary),

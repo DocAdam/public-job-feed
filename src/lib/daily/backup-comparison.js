@@ -10,29 +10,7 @@ const daily = require('../daily-history-backup');
 const files = require('../history-backup-files');
 const { NAME } = require('../history-backup-retention');
 const same = assert.deepStrictEqual;
-const hex = /^[0-9a-f]{64}$/;
 const archiveRoot = mount => path.join(mount, 'Public Job Feed Archives', 'daily-history-v1');
-
-function closureFor(input, b) {
-  const { archive, generation, after, before, history, backup } = input.closure;
-  same([generation.id, generation.databaseHash, after.journalHash, history, backup],
-    [b.generation, b.databaseHash, input.current.journal, 'PASS', b.status]);
-  same([archive.folder, archive.databaseHash, archive.fullRestore, archive.reportMatches],
-    [b.folder, b.databaseHash, true, true]);
-  for (const key of ['manifestHash', 'manifestFileHash', 'verificationHash', 'stateHash']) assert.match(archive[key], hex);
-  assert(Number.isSafeInteger(archive.members) && archive.members > 0);
-  const name = path.basename(b.folder);
-  assert(after.archives.includes(name));
-  if (b.status === 'UNCHANGED') {
-    assert(before.archives.includes(name));
-    same(input.previous.bundle, { ...b, status: 'PASS' });
-    const { stateHash, ...original } = input.previous.archive;
-    assert.match(stateHash, hex);
-    same({ ...original, stateHash: archive.stateHash }, archive);
-  } else {
-    assert(!before.archives.includes(name));
-  }
-}
 
 function reviewed(input, result) {
   const { history: h, saved } = require('./history-sequence').historyEvidence(input || {});
@@ -59,9 +37,9 @@ function reviewed(input, result) {
   same([current.generation, current.id, current.count, report.RunId, report.Imported, report.Backup, report.Warnings],
     [head.generation, head.id, h.count, review.certificate ? archive.report : h.steps.at(-1).run, 1, 'PASS', []]);
   const b = evidence.link(current, report);
-  closureFor({ closure, current }, b);
+  evidence.checkSavedClosure({ closure, current }, b);
   const state = pinned({ reference: base + '/data/jobs/history/daily-backup-state.json', sha256: closure.archive.stateHash });
-  same(state.lastVerified, b);
+  evidence.checkBackupState(state, b);
   Object.assign(result, { saved: b.status, historyRun: report.RunId, backupRun: report.RunId,
     package: current.id, generation: current.generation, database: current.database, verifiedAt: b.verifiedAt,
     reportedAt: report.GeneratedAt, count: current.count, manifest: closure.archive.manifestFileHash,
@@ -150,7 +128,7 @@ async function archive(input, root) {
   same(pins(), wanted);
   const v = await files.verifyBundle(folder);
   const { proof } = v;
-  assert(!proof.scope && !proof.simulated && !proof.Simulation);
+  evidence.checkArchiveScope(v, records.validation);
   same([v.generation, v.databaseHash, v.latestSnapshot, proof.verifiedAt, proof.manifestHash, v.files.length],
     [current.generation, current.database, current.id, b.verifiedAt, expected.manifestHash, expected.members]);
   assert(Date.parse(v.createdAt) <= Date.parse(b.verifiedAt));
@@ -249,17 +227,21 @@ function verifySaved(input, result) {
     [current.database, current.generation, current.id]);
   same(files.digest(journal), current.journal);
   matchSavedBytes(validation, current.validation);
+  // The accepted journal must name those same validation bytes.
+  same(journal.companions?.validation?.newHash, current.validation);
   same(journal.sources.ids, current.ids);
   same(current.ids.at(-1), current.id);
   same(validation.source_manifest_hash, files.digest(journal.sources));
   same(continuity(validation), current.continuity);
-  same(validation.latest.good_postings.toString(), String(current.count));
+  evidence.checkListingCount(validation.latest.good_postings, current.count);
   if (report.RunType === 'PACKAGE_CORRECTION') same(report.Backup, 'PASS');
+  // A pending or missing state must be reconciled before looking for a supplement.
+  evidence.requireUnscoped(records.backupState);
+  same(records.backupState.operations.filter(op => op.state === 'prepared'), []);
   if (resolved.state === 'BACKUP_REQUIRED') return 'BACKUP_REQUIRED';
   assert(resolved.report);
   same(resolved.source, source);
   const effective = resolved.report;
-  same(records.backupState.operations.filter(op => op.state === 'prepared'), []);
   if (effective !== report) {
     assert(Date.parse(effective.GeneratedAt) > Date.parse(report.GeneratedAt));
     same(effective.Mode, 'BACKUP_ONLY');
@@ -267,12 +249,11 @@ function verifySaved(input, result) {
   const b = effective.LastVerified;
   same(path.dirname(b.folder), archiveRoot(daily.DRIVE));
   assert(NAME.test(path.basename(b.folder)));
-  if (resolved.kind === 'PACKAGE_CORRECTION') {
-    same(effective, report);
-    same(report.Warnings, []);
-  }
+  if (resolved.kind === 'PACKAGE_CORRECTION') same(effective, report);
+  // A failed original can contain warnings. Require clean evidence for the saved result.
+  same(effective.Warnings, []);
   if (input.closure || resolved.kind === 'PACKAGE_CORRECTION' || effective.Backup === 'UNCHANGED') {
-    closureFor(input, b);
+    evidence.checkSavedClosure(input, b);
     matchSavedBytes(records.backupState, input.closure.archive.stateHash);
   }
   Object.assign(result, { saved: effective.Backup, backupRun: effective.RunId, verifiedAt: b.verifiedAt,

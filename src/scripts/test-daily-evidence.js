@@ -24,9 +24,12 @@ test('direct, repair and Dec 16 correction remain distinct from deployment', () 
       (y) => (y.refreshRun.RunId = randomUUID()),
       (y) => (y.historyBackup.Imported = 2),
       (y) => (y.validation.generation = randomUUID()),
+      (y) => (y.validation.simulated = true),
       (y) => (y.validation.errors = ['error']),
       (y) => (y.validation.pending_snapshots = ['pending']),
       (y) => (y.historyBackup.Simulation = true),
+      (y) => (y.historyBackup.GeneratedAt = [y.historyBackup.GeneratedAt]),
+      (y) => (y.historyBackup.LastVerified.verifiedAt = y.backupState.lastVerified.verifiedAt = '1970'),
       (y) => (y.backupState.lastVerified.verifiedAt = '2021-01-01T00:00:00Z'),
       (y) => (y.historyBackup.LastVerified.snapshot = '20261216-0615'),
       (y) => (y.historyBackup.LastVerified.generation = randomUUID()),
@@ -42,22 +45,53 @@ test('direct, repair and Dec 16 correction remain distinct from deployment', () 
     }
   }
 });
-test('Dec 14 failed backup and zero-import supplement keep independent provenance', () => {
+function withSupplement(outcome) {
   const x = fixture('REFRESH', '20261214-0605'),
     d = x.historyBackup;
   x.supplement = {
     ...structuredClone(d),
     RunId: randomUUID(),
     Mode: 'BACKUP_ONLY',
+    GeneratedAt: new Date(Date.parse(d.GeneratedAt) + 1).toISOString(),
     Imported: 0,
     Generation: x.journal.id,
     DatabaseHash: x.journal.newHash,
   };
   x.refreshRun.Status = 'RECOVERY_REQUIRED';
   x.refreshRun.ExitCode = 1;
-  d.Backup = 'FAILED';
+  d.Backup = outcome;
   d.LastVerified = null;
   d.Warnings = ['inventory changed'];
+  return x;
+}
+
+test('only a strictly later backup-only report can cover a failed or skipped backup', () => {
+  for (const outcome of ['FAILED', 'SKIPPED']) {
+    const x = withSupplement(outcome);
+    const at = Date.parse(x.historyBackup.GeneratedAt);
+    for (const timestamp of [
+      new Date(at - 1).toISOString(),
+      x.historyBackup.GeneratedAt,
+      '2026-12-16T07:43:51.000-06:00', // Same instant as the original report.
+      'invalid',
+      '2099-01-01T00:00:00Z',
+    ]) {
+      const held = resolve({ ...x, supplement: { ...x.supplement, GeneratedAt: timestamp } });
+      assert.equal(held.state, 'MISMATCH', outcome + ' at ' + timestamp);
+      assert.equal(held.original, outcome);
+      assert.equal(held.report, null);
+      assert.equal(held.backupRun, undefined);
+    }
+    const later = resolve(x);
+    assert.equal(later.state, 'RECOVERED');
+    assert.equal(later.original, outcome);
+    assert.equal(later.run, x.historyBackup.RunId);
+    assert.equal(later.backupRun, x.supplement.RunId);
+  }
+});
+
+test('Dec 14 failed backup and zero-import supplement keep independent provenance', () => {
+  const x = withSupplement('FAILED'), d = x.historyBackup;
   const r = resolve(x);
   assert.equal(r.original, 'FAILED');
   assert.equal(r.state, 'RECOVERED');

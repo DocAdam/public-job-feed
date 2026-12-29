@@ -55,43 +55,7 @@ function estimate({ database, payload, exportsBytes, support, local, external, w
 function checkPending(root, base, archive, pending, source) {
   const run = json(root + '/data/jobs/reports/refresh-run.json');
   if (!pending.length && !run.OwnershipRelease) return;
-  const op = run.OwnershipRelease.OperationId;
-  assert.match(op, require('../release-evidence').uuid);
-  const ledger = root + '/operation-' + op;
-  directory(ledger);
-  file(ledger + '/released.json');
-  const released = json(ledger + '/released.json');
-  const recordedDevice = released.intent.device;
-  const liveDevice = fs.statSync(root).dev;
-  assert(Number.isSafeInteger(recordedDevice));
-  // A macOS remount can renumber the filesystem. Only compare device numbers
-  // within one mount epoch. Identity, mode and SHA-256 must match across epochs.
-  const linked = (name, expected) => {
-    const p = ledger + '/' + name + '.json';
-    assert.equal(expected.device, recordedDevice);
-    const actual = file(p);
-    assert.equal(actual.device, liveDevice);
-    assert.deepEqual(actual, { ...expected, device: liveDevice });
-    return json(p);
-  };
-  assert.equal(released.runId, op);
-  assert.equal(released.kind, 'refresh');
-  assert(Number.isSafeInteger(released.ownerPid) && released.ownerPid > 0);
-  assert.equal(run.OwnershipRelease.Barrier, root + '/operation.release');
-  assert.equal(run.OwnershipRelease.Receipt, ledger + '/released.json');
-  assert(released.requiresAbsentBarrier === true && run.OwnershipRelease.RequiresAbsentBarrier === true);
-  for (const name of ['recovery.json', 'release-failed.json'])
-    assert(!fs.lstatSync(ledger + '/' + name, { throwIfNoEntry: false }));
-  const intent = linked('release-intent', released.intent);
-  assert.equal(intent.runId, op);
-  assert.equal(intent.kind, 'refresh');
-  assert.equal(intent.ownerPid, released.ownerPid);
-  const selected = linked('selection-ready', intent.selection);
-  assert.deepEqual([selected.root, selected.op, selected.id, selected.run, selected.simulated],
-    [root, op, base.id, source, false]);
-  const closed = linked('history-backup-closure', selected.outputs[ledger + '/history-backup-closure.json']);
-  assert.deepEqual([closed.runId, closed.history, closed.generation.id, closed.generation.databaseHash, closed.after.journalHash],
-    [source, 'PASS', base.generation, base.database, base.journal]);
+  const closed = require('./evidence').releasedClosure(root, base, source, run, { historical: true });
   assert.deepEqual(pending, closed.before.backup, 'Unrecognized pending backup');
   assert.deepEqual(pending, closed.after.backup, 'Backup inventory changed after completion');
   for (const name of pending) {
@@ -136,8 +100,8 @@ async function verifiedInventory(c, base, completed, proofOfRecovery, observed, 
   // verification remains in the backup and retirement workflows.
   const m = json(await regular(folder + '/manifest.json'));
   const proof = json(await regular(folder + '/VERIFIED.json'));
-  for (const evidence of [m, proof])
-    assert(!evidence.scope && !evidence.Simulation && !evidence.simulated, 'Scoped backup evidence');
+  const { requireUnscoped } = require('./evidence');
+  for (const record of [m, proof, proof.audit]) requireUnscoped(record);
   assert.equal(proof.manifestHash, files.digest(m));
   assert.deepEqual(
     [m.format, proof.format, m.generation, m.databaseHash, m.latestSnapshot, proof.databaseHash, proof.verifiedAt],

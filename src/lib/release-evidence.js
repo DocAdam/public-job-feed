@@ -11,6 +11,38 @@ const { manifestCsv } = require('./package-manifest'),
 const { hash } = require('./feed-release-evidence');
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
+const releaseTrees = Object.freeze([
+  'data/config',
+  'src/config',
+  'data/jobs/gsheet-package',
+  'data/jobs/public',
+  'data/jobs/consumers',
+  'data/jobs/trends',
+]);
+
+// The owner and the daily reader must agree on the files covered by a release.
+function releaseFiles(root, op, run) {
+  const ledger = root + '/operation-' + op + '/';
+  const reports = root + '/data/jobs/reports/';
+  const selection = [
+    fs.existsSync(ledger + 'daily-plan.json') ? ledger + 'daily-plan.json' : root + '/selection-plan.json',
+    ledger + 'refresh-complete.json',
+    ledger + 'history-backup-closure.json',
+    ledger + 'regression/entry-28/accepted.json',
+    reports + 'test-all-results.json',
+    reports + 'daily-history-backup.json',
+    reports + 'daily-history-backup.md',
+    reports + 'refresh-output-validation.json',
+    reports + 'release-run-summary.json',
+  ];
+  const terminal = [
+    reports + 'refresh-run.json',
+    reports + 'refresh-runs/' + run + '.json',
+    reports + 'refresh-job-feed-status.md',
+  ];
+  return { selection, terminal, health: reports + 'curated-submissions-health.json' };
+}
+
 // Retain the owner's pre-release identities, including unversioned reader dependencies.
 // History and backup have separate outcomes. This proof confers no handoff permission.
 function qualification(root, op, id, run) {
@@ -36,14 +68,7 @@ function qualification(root, op, id, run) {
   assert.deepEqual([daily.History, daily.LatestSnapshot], ['PASS', id]);
   assert(['PASS', 'UNCHANGED', 'SKIPPED', 'FAILED'].includes(daily.Backup));
   const trees = {};
-  for (const part of [
-    'data/config',
-    'src/config',
-    'data/jobs/gsheet-package',
-    'data/jobs/public',
-    'data/jobs/consumers',
-    'data/jobs/trends',
-  ]) {
+  for (const part of releaseTrees) {
     const target = path.join(root, part);
     directory(target);
     const entries = inventory(target, root);
@@ -54,19 +79,8 @@ function qualification(root, op, id, run) {
     trees[part] = hash(JSON.stringify(entries));
   }
   const outputs = {};
-  for (const p of [
-    fs.existsSync(ledger + 'daily-plan.json') ? ledger + 'daily-plan.json' : root + '/selection-plan.json',
-    ledger + 'refresh-complete.json',
-    ledger + 'history-backup-closure.json',
-    ledger + 'regression/entry-28/accepted.json',
-    reports + 'test-all-results.json',
-    reports + 'daily-history-backup.json',
-    reports + 'daily-history-backup.md',
-    reports + 'refresh-output-validation.json',
-    reports + 'release-run-summary.json',
-  ])
-    outputs[p] = file(p);
-  const health = reports + 'curated-submissions-health.json';
+  const { selection, health } = releaseFiles(root, op, run);
+  for (const p of selection) outputs[p] = file(p);
   outputs[health] = fs.lstatSync(health, { throwIfNoEntry: false }) ? file(health) : null;
   if (outputs[health]) assert.equal(fs.lstatSync(health).nlink, 1, 'Shared review input');
   const simulated = Boolean(
@@ -115,11 +129,7 @@ async function verify(root, name, id) {
   const terminal = json(ledger + 'refresh-complete.json');
   assert.equal(terminal.runId, run.RunId);
   assert.match(run.RunId, uuid);
-  const expected = [
-    reports + 'refresh-run.json',
-    reports + 'refresh-runs/' + run.RunId + '.json',
-    reports + 'refresh-job-feed-status.md',
-  ];
+  const { terminal: expected } = releaseFiles(root, op, run.RunId);
   assert.deepEqual(Object.keys(terminal.outputs).sort(), expected.sort());
   for (const [p, v] of Object.entries(terminal.outputs)) assert.deepEqual(file(p), v);
   assert.deepEqual(json(reports + 'refresh-runs/' + run.RunId + '.json'), run);
@@ -144,6 +154,36 @@ async function verify(root, name, id) {
   };
 }
 
+function acceptedOutputs(root, op, ownerPid, scope, identify = file) {
+  const ledger = root + '/operation-' + op + '/';
+  return fs
+    .readdirSync(ledger)
+    .filter((p) => p.startsWith(scope + '-') && p.length === scope.length + 37)
+    .map((p) => {
+      const work = ledger + p + '/',
+        a = json(work + 'accepted.json'),
+        c = json(work + 'closed.json'),
+        g = json(work + 'grant.json');
+      assert.equal(g.runId, op);
+      assert.equal(g.cwd, root);
+      assert.equal(g.scope, scope);
+      assert.equal(c.scope, scope);
+      assert.equal(p, scope + '-' + g.invocation);
+      assert.deepEqual(c.grant, a.grant);
+      assert.deepEqual(c.started, identify(work + 'started.json'));
+      assert.equal(g.invocation, a.invocation);
+      assert.equal(c.invocation, g.invocation);
+      assert.equal(g.ownerPid, ownerPid);
+      assert.equal(c.code, 0);
+      assert.equal(c.signal, null);
+      assert.deepEqual(a.grant, identify(work + 'grant.json'));
+      assert.deepEqual(a.closed, identify(work + 'closed.json'));
+      assert.deepEqual(Object.keys(c.logs).sort(), ['stderr', 'stdout']);
+      for (const [n, r] of Object.entries(c.logs)) assert.deepEqual(identify(work + n + '.log'), r);
+      return a.outputs;
+    });
+}
+
 // Output verification alone confers no release receipt or selection authority.
 async function verifyOutputs(root, name, id, run, ownerPid, interrupted = false) {
   const jobs = root + '/data/jobs/', reports = jobs + 'reports/', pk = jobs + 'gsheet-package/';
@@ -154,33 +194,7 @@ async function verifyOutputs(root, name, id, run, ownerPid, interrupted = false)
   const validation = json(reports + 'refresh-output-validation.json');
   assert.deepEqual(validation, json(ledger + 'refresh-output-validation.json'));
   assert.deepEqual([validation.Status, validation.PackageRun, validation.Failures], ['PASS', id, []]);
-  const accepted = (scope) =>
-    fs
-      .readdirSync(ledger)
-      .filter((p) => p.startsWith(scope + '-') && p.length === scope.length + 37)
-      .map((p) => {
-        const work = ledger + p + '/',
-          a = json(work + 'accepted.json'),
-          c = json(work + 'closed.json'),
-          g = json(work + 'grant.json');
-        assert.equal(g.runId, op);
-        assert.equal(g.cwd, root);
-        assert.equal(g.scope, scope);
-        assert.equal(c.scope, scope);
-        assert.equal(p, scope + '-' + g.invocation);
-        assert.deepEqual(c.grant, a.grant);
-        assert.deepEqual(c.started, file(work + 'started.json'));
-        assert.equal(g.invocation, a.invocation);
-        assert.equal(c.invocation, g.invocation);
-        assert.equal(g.ownerPid, ownerPid);
-        assert.equal(c.code, 0);
-        assert.equal(c.signal, null);
-        assert.deepEqual(a.grant, file(work + 'grant.json'));
-        assert.deepEqual(a.closed, file(work + 'closed.json'));
-        assert.deepEqual(Object.keys(c.logs).sort(), ['stderr', 'stdout']);
-        for (const [n, r] of Object.entries(c.logs)) assert.deepEqual(file(work + n + '.log'), r);
-        return a.outputs;
-      });
+  const accepted = scope => acceptedOutputs(root, op, ownerPid, scope);
   const checks = accepted('package-validator');
   assert.equal(checks.length, 3);
   for (const v of checks)
@@ -357,4 +371,4 @@ async function verifyOutputs(root, name, id, run, ownerPid, interrupted = false)
   return { ...(maintained ? { maintained } : {}), recordedUTC: saved.packageTime, checksums, upload: await packageHash(latest), fire: fire.targetSHA256 };
 }
 
-module.exports = { qualification, verify, verifyOutputs, uuid };
+module.exports = { releaseTrees, releaseFiles, acceptedOutputs, qualification, verify, verifyOutputs, uuid };

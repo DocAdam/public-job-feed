@@ -5,8 +5,9 @@ const { file, json, present } = require('../fixture-trend-contract');
 const { pinned, policyFor } = require('./settings');
 const { uuid } = require('../release-evidence');
 const { prior, validateAudit } = require('./corrections');
+const { readAttempt, hostedOrigin, checkHosted } = require('./attempt-advice');
 const hex = /^[0-9a-f]{64}$/;
-function proposal(candidate, hash, { prepared, active, last, completed }, ref) {
+function proposal(candidate, hash, { prepared, active, last, upload, completed }, ref) {
   const { packageId, handoffId, manifestSha256, comparison, previousReceipt } = candidate;
   assert.match(hash, hex);
   assert.match(manifestSha256, hex);
@@ -26,8 +27,7 @@ function proposal(candidate, hash, { prepared, active, last, completed }, ref) {
     step = 'reconcile';
     if (last.state === 'candidate-build-qualified') step = 'upload';
     if (last.state === 'hosted-version-verified') {
-      assert.match(last.evidence.versionId, uuid);
-      assert(last.evidence.passed && last.evidence.evidenceMode === 'live');
+      checkHosted(last.evidence, upload);
       step = 'promote';
     }
   }
@@ -107,13 +107,16 @@ async function readiness(c, day, ref) {
   const prepared = get('prepared'),
     active = get('attempt'),
     completed = get('completion');
-  let last = null;
+  let last = null, upload;
   if (active) {
-    assert.match(active.attemptId, uuid);
-    const { loadAttempt } = await import(c.site + '/scripts/publication/attempt-read.mjs');
-    const store = pinned(c.baseline).b1Store;
-    last = (await loadAttempt(store + '/attempts/' + active.attemptId, active.candidateId, 'supervised-live'))
-      .last;
+    // A valid event hash alone cannot bind a draft to its upload destination.
+    const attempt = await readAttempt(c, day.dir).catch(() => null);
+    assert(attempt, 'Preserve the attempt records for manual review. Do not repeat an operation.');
+    const { chain, context } = attempt;
+    assert.equal(context.attemptId, active.attemptId);
+    assert.equal(context.candidateId, active.candidateId);
+    last = chain.last;
+    if (last.state === 'hosted-version-verified') upload = chain.events.at(-2).evidence;
     result.attemptState = last.state;
   }
   if (require('./waived-backup').match({ id: candidate.packageId })) {
@@ -122,7 +125,7 @@ async function readiness(c, day, ref) {
     return { ...result, next: 'REVIEW_REPLACEMENT', publication: false,
       action: 'Review the findings and obtain approval for a replacement. Preserve the failed backup.' };
   }
-  const proposalData = proposal(candidate, hash, { prepared, active, last, completed }, ref);
+  const proposalData = proposal(candidate, hash, { prepared, active, last, upload, completed }, ref);
   if (audit.conflicts.length && proposalData.draft) {
     const { draft, missing } = proposalData;
     if (missing.some((k) => ['quality', 'input', 'production', 'bound', 'intent', 'operation'].includes(k)))
@@ -181,20 +184,5 @@ async function readObservation(observe, options, pause = (ms) => new Promise((r)
     await pause(500);
     return observe(options);
   }
-}
-// This is the input to a sampler that expects an origin. Never rewrite upload records.
-function hostedOrigin(value, version, worker) {
-  assert.match(version, uuid);
-  assert.match(worker, /^[a-z0-9-]+$/);
-  const u = new URL(value);
-  assert(value === u.origin || value === u.origin + '/');
-  assert.equal(u.protocol, 'https:');
-  assert(!u.port && !u.username && !u.password);
-  const parts = u.hostname.split('.');
-  assert.equal(parts.length, 4);
-  assert.equal(parts[0], version.slice(0, 8) + '-' + worker);
-  assert.match(parts[1], /^[a-z0-9-]+$/);
-  assert.equal(parts.slice(2).join('.'), 'workers.dev');
-  return u.origin;
 }
 module.exports = { proposal, readiness, readObservation, hostedOrigin };

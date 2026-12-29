@@ -1,9 +1,10 @@
 const perf = require("../lib/run-performance");
 const { ensureEmploymentType } = require("../lib/employment-type");
-const { mergedPublicFeedHeaders } = require("../lib/job-export");
+const { sliceHeaders, dedupedHeaders, demotedHighScoreHeaders } = require("../lib/job-export");
 const fs = require("fs/promises");
 const path = require("path");
 const { rowsToCsv, writeLargeCsvFile } = require("../lib/csv");
+const { replaceWithRelativeSymlink } = require("../lib/replace-relative-symlink");
 const { selectDedupedRows } = require("../lib/dedupe-select");
 const {
   ensureDir,
@@ -15,9 +16,6 @@ const {
 } = require("../lib/files");
 const { normalizeTitle } = require("../lib/job-titles");
 const { isUsRemote } = require("../lib/work-arrangement");
-
-// Keep the established detailed Sheet columns independent of input row order.
-const sliceHeaders = mergedPublicFeedHeaders.filter(name => !["ApplyURL", "LocationCountrySignal", "LocationMetadata"].includes(name));
 
 const summaryHeaders = [
   "SliceName",
@@ -61,23 +59,6 @@ const dedupeDecisionHeaders = [
   "RejectedRowsSummary",
 ];
 
-const demotedHighScoreHeaders = [
-  "Title",
-  "Company",
-  "Location",
-  "URL",
-  "WriterFitBaseScore",
-  "WriterFitScore",
-  "WriterFitTier",
-  "WriterFitPenaltySignals",
-  "WriterFitDemotionReason",
-  "WriterFitGuardrailApplied",
-  "WriterFitReasons",
-  "TitleDomainSignal",
-  "TitleReviewBucket",
-  "RemoteStatus",
-];
-
 function getArgValue(name, fallback) {
   const index = process.argv.indexOf(name);
   if (index === -1 || index + 1 >= process.argv.length) {
@@ -108,12 +89,6 @@ async function fileExists(filePath) {
   } catch (error) {
     return false;
   }
-}
-
-async function replaceWithRelativeSymlink(linkPath, targetPath) {
-  const relativeTarget = path.relative(path.dirname(linkPath), targetPath);
-  await fs.rm(linkPath, { force: true });
-  await fs.symlink(relativeTarget, linkPath);
 }
 
 async function writeFirehoseAliases(publicDir, slicesDir) {
@@ -346,7 +321,6 @@ async function exportPublicSlices(publicDir, options, generatedAt, expectedRows)
   // Optional location metadata remains in canonical JSON/CSV, without adding
   // columns to the established detailed Sheet upload.
   const headers = sliceHeaders;
-  const dedupedHeaders = [...headers, "DedupeSelected", "DedupeSelectionReason", "DedupeGroupSize"];
   const slices = getSlices(rows);
   const demotedHighScoreRows = getDemotedHighScoreRows(rows);
   const strongMatchRows = sortTopRows(slices.find((slice) => slice.name === "strong-matches").rows);

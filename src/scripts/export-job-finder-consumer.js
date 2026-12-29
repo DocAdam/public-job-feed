@@ -1,10 +1,8 @@
 const perf = require("../lib/run-performance");
-const crypto = require("crypto");
 const fs = require("fs/promises");
 const path = require("path");
-const { iterateLargeJsonArrayFile, readCanonicalFeedSummary, fromRoot, writeJsonObjectFile } = require("../lib/files");
-const { readJobTitles } = require("../lib/job-titles");
-const { createJobFinderConsumerSelector, schemaVersion } = require("../lib/job-finder-consumer");
+const { readCanonicalFeedSummary, fromRoot, writeJsonObjectFile } = require("../lib/files");
+const { buildJobFinderConsumer } = require("../lib/job-finder-consumer");
 
 const defaultTitlesPath = path.resolve(fromRoot(".."), "job-finder", "job-titles.md");
 
@@ -25,7 +23,7 @@ async function assertFixtureOutputPath(file) {
   }
 }
 
-async function main(selection) {
+async function prepare(selection) {
   const verified = selection && !selection.pending;
   if (selection) {
     const flags = new Set();
@@ -53,46 +51,22 @@ async function main(selection) {
     throw Error('Output generation differs from selection');
   const feedSummary = inputPath === feed
     ? await readCanonicalFeedSummary(selection?.daily ? path.join(root,'data/jobs/public/public-job-feed-latest.json') : inputPath) : null;
-  const { titleRecords, titleText, selector } = await perf.measure("consumer.titlePolicy", async () => {
-    const titleRecords = await readJobTitles(titleInput || titlesPath);
-    const titleText = await fs.readFile(titleInput || titlesPath, "utf8");
-    return { titleRecords, titleText, selector: createJobFinderConsumerSelector(titleRecords) };
-  });
-  let scannedRows = 0;
-
-  console.log(`Reading public feed: ${inputPath}`);
-  console.log(`Using personal title policy: ${titlesPath}`);
-  for await (const row of iterateLargeJsonArrayFile(selection?.feedFile || inputPath, { expectedRows: feedSummary?.TotalRows })) {
-    selector.add(row);
-    scannedRows += 1;
-    if (scannedRows % 50000 === 0) console.log(`Scanned ${scannedRows} rows...`);
+  if (!selection?.daily) {
+    console.log(`Reading public feed: ${inputPath}`);
+    console.log(`Using personal title policy: ${titlesPath}`);
   }
+  const payload = await buildJobFinderConsumer({
+    inputPath, titlesPath, feedSummary,
+    feedFile: selection?.feedFile || inputPath,
+    titleFile: titleInput || titlesPath,
+    retained: verified ? JSON.parse(await fs.readFile(consumer, 'utf8')) : undefined,
+    onProgress: selection?.daily ? undefined : count => console.log(`Scanned ${count} rows...`),
+  });
+  return { selection, verified, payload, outputPath, consumer, acceptedOutput };
+}
 
-  const selected = perf.measure("consumer.deduplicate", () => selector.finish(), {}, value => ({ ...value.summary }));
-  // A public re-export must reproduce the accepted payload, including its original time.
-  const retained = verified ? JSON.parse(await fs.readFile(consumer,'utf8')) : null;
-  const generatedAt = verified ? retained.generatedAt : new Date().toISOString();
-  const payload = {
-    schemaVersion,
-    generatedAt,
-    source: {
-      name: "public-job-feed",
-      feedGeneratedAt: feedSummary?.GeneratedAt || null,
-      inputPath,
-      titlePolicyPath: titlesPath,
-      titlePolicySha256: crypto.createHash("sha256").update(titleText).digest("hex"),
-      titleCount: titleRecords.length,
-    },
-    summary: {
-      ...selected.summary,
-      scannedRows,
-    },
-    jobs: selected.jobs,
-  };
-
+async function writeConsumer({ selection, verified, payload, outputPath, consumer, acceptedOutput }) {
   if (verified) {
-    require('node:assert/strict').deepEqual(JSON.parse(JSON.stringify(payload)),retained,'Export differs from accepted output');
-    await selection.check();
     if (outputPath===consumer || acceptedOutput) {
       console.log('Verified Job Finder consumer:',consumer);
       return payload.summary;
@@ -100,7 +74,7 @@ async function main(selection) {
     require('../lib/verified-releases').derivative(selection,path.dirname(outputPath));
   }
   if (!selection && pilot.active()) { pilot.assertStageWrite('job-finder'); await assertFixtureOutputPath(outputPath); }
-  await perf.measure("consumer.serialize", () => writeJsonObjectFile(outputPath, payload), { RecordsEmitted: selected.jobs.length });
+  await perf.measure("consumer.serialize", () => writeJsonObjectFile(outputPath, payload), { RecordsEmitted: payload.jobs.length });
   console.log(`Job Finder consumer slice written: ${outputPath}`);
   console.log(JSON.stringify(payload.summary, null, 2));
   return payload.summary;
@@ -112,8 +86,7 @@ function argValue(name, fallback) {
 }
 
 const pilot = require('../lib/board-cooperative-pilot');
-(async () => {
-  const selection = await require('../lib/verified-releases').forReader('job-finder');
+async function readConsumer(selection) {
   const active = !selection && pilot.active();
   if (active) {
     await pilot.enterStage('job-finder');
@@ -123,9 +96,19 @@ const pilot = require('../lib/board-cooperative-pilot');
     if (!titles.startsWith(root + path.sep)) throw new Error('Job Finder title policy must be inside the fixture');
     pilot.assertStageWrite('job-finder');
   } else if (!selection?.daily) require('../lib/cooperative-operation').assertOperationUse(fromRoot());
-  await perf.measure("consumer.export", () => main(selection), {}, summary => ({ RecordsConsumed: summary.scannedRows, RecordsEmitted: summary.jobs }));
-  if (active) await pilot.finishStage('job-finder');
-})().catch((error) => {
+  return { ...await prepare(selection), active };
+}
+
+async function main() {
+  const result = await require('../lib/verified-releases').readFor('job-finder', readConsumer);
+  const summary = await writeConsumer(result);
+  if (result.active) await pilot.finishStage('job-finder');
+  return summary;
+}
+
+perf.measure("consumer.export", main, {}, summary => ({
+  RecordsConsumed: summary.scannedRows, RecordsEmitted: summary.jobs,
+})).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 }).finally(() => { if (process.env.PJF_STAGE_SCOPE === 'job-finder' && process.connected) process.disconnect(); });

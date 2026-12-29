@@ -122,7 +122,25 @@ module.exports = async function replayController({
     mock.method(readers, 'head', () => ({
       m: fs.existsSync(sim.dir + '/done.json') ? sim.live : sim.base,
     }));
-    mock.method(readers, 'stage', async () => {
+    // This worker cannot create the firehose symlink. Simulate reader inputs
+    // alongside staging and selection, and bind each observation to its case.
+    mock.method(readers, 'pinInputs', (root) => {
+      assert.equal(root, sim.c.root);
+      const consumer = join(root, 'data/jobs/consumers/job-finder/latest.json');
+      const consumerHash = file(consumer).sha256;
+      return {
+        consumerHash,
+        check() {
+          assert.equal(root, sim.c.root);
+          assert.equal(file(consumer).sha256, consumerHash);
+        },
+      };
+    });
+    mock.method(readers, 'stage', async (c, dir, current, ref, run, previous, { pins }) => {
+      assert.equal(c, sim.c);
+      assert.equal(dir, sim.dir);
+      pins.check();
+      sim.stagedPins = pins;
       stop('reader view');
       return { reference: 'mocked', sha256: sha('reader') };
     });
@@ -130,9 +148,15 @@ module.exports = async function replayController({
       record(target + '.scratch', x);
       fs.renameSync(target + '.scratch', target);
     };
-    mock.method(readers, 'commitMarker', (target, x) => {
-      assert(target.startsWith(tmp + '/'));
-      marker(target, x);
+    mock.method(readers, 'commitMarker', (c, target, value, acceptedHash, pins) => {
+      assert.equal(c, sim.c);
+      assert.equal(target, join(sim.dir, 'done.json'));
+      assert.equal(acceptedHash, file(join(sim.dir, 'accepted.json')).sha256);
+      assert.equal(value.request, file(join(sim.dir, 'request.json')).sha256);
+      assert.equal(value.candidate, file(join(sim.dir, 'candidate.json')).sha256);
+      assert.equal(pins, sim.stagedPins);
+      pins.check();
+      marker(target, value);
       stop('done.json');
     });
     mock.method(handoff, 'verifyHandoff', async () => ({
@@ -230,6 +254,7 @@ module.exports = async function replayController({
         'jobs/index/batch-index.json',
         'jobs/index/board-latest-fetch.json',
         'jobs/batches/sample',
+        'jobs/consumers/job-finder/latest.json',
       ])
         save(join(root, 'data', f), { synthetic: true });
       const base = {

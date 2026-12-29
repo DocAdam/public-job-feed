@@ -75,7 +75,9 @@ function history(c, base, p) {
   const broken = path.join(c.root, 'operation-' + p.incident);
   assert(!present(path.join(broken, 'released.json')));
   for (const [name, h] of Object.entries(p.interrupt)) assert.equal(file(path.join(broken, name)).sha256, h);
+  const evidence = require('./evidence');
   let previous = json(path.join(broken, 'history-backup-closure.json'));
+  let report;
   for (const { run, hash } of p.ledgers) {
     const dir = path.join(c.root, 'operation-' + run);
     directory(dir);
@@ -85,17 +87,28 @@ function history(c, base, p) {
       if (!fs.lstatSync(target).isDirectory()) entries.push([name, file(target).sha256]);
     }
     assert.equal(sha(JSON.stringify(entries)), hash, 'Recovery ledger changed');
-    const next = json(path.join(dir, 'history-backup-closure.json'));
+    const records = new Map(entries);
+    const read = name => pinned({ reference: path.join(dir, name), sha256: records.get(name) });
+    const next = read('history-backup-closure.json');
+    evidence.requireUnscopedClosure(next);
     assert.deepEqual(next.before, previous.after);
     assert.deepEqual([next.history, next.backup, next.archive.fullRestore, next.archive.reportMatches],
       ['PASS', 'PASS', true, true]);
+    // Inspect every retained status, including the earlier repair. Only the
+    // report named by the certificate can describe the selected generation.
+    if (records.has('history-status.json')) {
+      const status = read('history-status.json');
+      evidence.requireUnscoped(status);
+      evidence.requireUnscoped(status.LastVerified);
+      if (run === p.archive.report) report = status;
+    }
     previous = next;
   }
-  const report = json(path.join(c.root, 'operation-' + p.archive.report, 'history-status.json'));
-  const backup = require('./evidence').link(base, report);
+  assert(report, 'Missing archived correction report');
+  const backup = evidence.link(base, report);
   const state = path.join(jobs, 'history/daily-backup-state.json');
   assert.equal(file(state).sha256, p.archive.state);
-  assert.deepEqual(json(state).lastVerified, backup);
+  evidence.checkBackupState(pinned({ reference: state, sha256: p.archive.state }), backup);
   assert.deepEqual([report.RunId, report.Imported, backup.folder, backup.verifiedAt],
     [p.archive.report, 1, p.archive.folder, p.archive.verifiedAt]);
   return { state: 'RECOVERED', kind: 'PUBLISHED_CORRECTION', original: 'NOT_RUN',

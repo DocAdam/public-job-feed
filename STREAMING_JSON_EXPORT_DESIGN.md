@@ -2,309 +2,295 @@
 
 ## Status
 
-Phases 1 and 2 are implemented as a non-publishing dry run. The production
-exporter and published outputs remain unchanged. Phases 3 and 4 remain design
-work.
+The streaming exporter is optional. A dry run reads the feed and resolves
+duplicates. A separate command writes staged files. The test publisher can
+move those files to a test directory. None of these steps activates streaming
+for production. See the [operations runbook](STREAMING_EXPORT_OPERATIONS.md)
+for an offline example.
 
-Implemented Phase 1 components:
+| Command | Default profile | Effect |
+| --- | --- | --- |
+| `npm run jobs:export-slices` | `full` | Runs the existing publisher. It can change public files. |
+| `npm run jobs:export-slices -- --use-streaming-export` | `full` | Stops after Phase 2. |
+| `npm run jobs:export-slices:streaming-dry-run` | `daily` | Stops after Phase 2. |
 
-- Strict line-oriented JSON-array reader.
-- Worker-owned SQLite run store using approved better-sqlite3.
-- Slice memberships, dedupe keys, and disk-backed summary metrics.
-- Disk-backed transitive dedupe components, selected rows, and decision rows.
-- New jobs:export-slices:streaming-dry-run command.
-- Fixture parity coverage for selected rows and decision rows, plus malformed
-  input, resource telemetry, and published-output non-mutation.
+The [entry point](src/scripts/export-public-slices-entrypoint.js) selects the
+exporter. Set `--profile` explicitly when comparing runs.
 
 ## Problem
 
-The public feed is currently 3.6 GB. The public-slice exporter calls
-readLargeJsonArrayFile(), which consumes the row iterator and retains every
-row in an array. Slice arrays, dedupe groups, sort copies, and JSON output
-arrays then increase peak memory further.
-
-The existing writeLargeCsvFile() already streams with backpressure. The design
-therefore replaces full-array ingestion and in-memory dedupe/sorting; it does
-not replace the current CSV writer.
+The existing publisher collects the feed in an array. It also holds slice
+arrays, duplicate groups and sort copies. The streaming path reads each input
+object once and stores rows on disk. It still needs memory for ranking,
+grouping and some output sorts.
 
 ## Compatibility contract
 
-The feed is a pretty JSON array with one complete object per physical line.
-iterateLargeJsonArrayFile() relies on that physical layout; it is not a
-general JSON-array parser. This design keeps that layout and adds validation.
+Compare each profile with the [existing publisher](src/scripts/export-public-slices.js)
+on the same input and with the same report time. Check the file names, slice
+membership, winners, decisions, summaries and row order.
 
-The streaming implementation must preserve:
+- **CSV** must match byte for byte. This includes column order, formatting,
+  escaping and the final newline.
+- **JSON** must have the same parsed values, types, field presence and array
+  order, including nested data. Object key order and whitespace can differ.
+- **Publication** must keep the previous complete set available until the new
+  set passes all checks. This is a requirement for future production use.
 
-- Published file names, profile semantics, columns, and rows.
-- Existing CSV writer behavior, including its final newline.
-- Slice membership, dedupe selection, decision rows, and summary values.
-- All-or-nothing publication: a failure must leave the previous output set
-  untouched.
+### CSV columns
+
+The [publisher definitions](src/lib/job-export.js) set the following columns
+even when the input array is empty. No input row determines the headers.
+
+| Output | Definition | Columns |
+| --- | --- | ---: |
+| Full firehose | `mergedPublicFeedHeaders` with `formatCsvValue` | 71 |
+| Detailed raw slices and top | `sliceHeaders` | 68 |
+| Deduplicated slices, including deduplicated firehose | `dedupedHeaders` | 71 |
+| Demoted high scores | `demotedHighScoreHeaders` | 14 |
+
+`sliceHeaders` excludes `ApplyURL`, `LocationCountrySignal` and
+`LocationMetadata`. These fields can still occur in JSON. `dedupedHeaders`
+adds `DedupeSelected`, `DedupeSelectionReason` and `DedupeGroupSize` to the
+detailed columns. The two 71-column lists serve different purposes. Summary
+and decision reports each have their own columns.
+
+A completed dry run records `sliceHeaders` in `manifest.json` as `Headers`.
+The staging writer uses the definitions above even if the manifest contains
+a different list.
+
+### Employment fields and the full firehose
+
+The publisher links the firehose to the canonical CSV and JSON files. Staging
+reconstructs the firehose from stored rows. It preserves original field values
+and omissions. It does not retain the input JSON text.
+
+1. For `full`, the [dry run](src/scripts/export-public-slices-streaming-dry-run.js)
+   first takes a snapshot of the original
+   [employment fields](src/lib/employment-type.js). These are
+   `EmploymentSchedule`, `EmploymentTerms`, `EmploymentTypeStatus` and
+   `EmploymentTypeEvidence`. It includes only fields that were present.
+2. In both profiles, the dry run applies `ensureEmploymentType` and serializes
+   the corrected row into `rows.row_json`. If the full run detects a change
+   to the snapshot, it saves the original object as JSON in
+   `rows.original_employment`. Otherwise the column is SQL `NULL`. It is
+   always `NULL` for `daily`.
+3. For both firehose formats, the [reader](src/adapters/storage/export-run-reader.js)
+   removes all four fields from a corrected row when a snapshot exists. It then
+   restores only the saved fields. Detailed slices use the corrections.
+   Deduplication can also merge employment evidence from group members.
+
+For example, a legacy row can lack all four fields. If correction adds them,
+the full run saves `{}`. Restoring this empty object leaves all four fields
+absent from firehose JSON. The firehose CSV still has its fixed columns.
 
 ## Non-goals
 
-- No change to job facts, ranking rules, dedupe keys, or CSV escaping.
-- No replacement of the production export command in the first rollout.
-- No in-memory approximation of global deduplication.
-- No requirement to migrate every other JSON reader in this project.
+Keep the same job facts, ranking rules, duplicate keys and CSV escaping.
+Keep the existing exporter as the default. SQLite is temporary storage for
+this optional path. The history database and other readers are outside this
+design.
 
 ## Architecture
 
-Use a staged, disk-backed pipeline:
+The input reader passes batches to the run store. The store records metrics
+and membership, resolves duplicate groups across batches and saves winners.
+A separate process reads the completed store to write staged files.
 
-    JSON array iterator
-      -> validation and source sequence number
-      -> raw-slice writers and metric aggregators
-      -> SQLite-backed dedupe graph and row store
-      -> per-slice selected-row scan
-      -> streaming JSON and CSV writers in a staging directory
-      -> validation
-      -> atomic output promotion
+<a id="proposed-sqlite-execution-model"></a>
 
-SQLite is recommended because dedupe is global and transitive: a row can be
-connected through DuplicateGroupKey or CanonicalURLKey. Hash-partitioning rows
-alone is unsafe unless it implements the same cross-key connected components
-as the existing union-find algorithm.
+### SQLite execution model
 
-### Proposed SQLite execution model
+A dedicated worker uses `better-sqlite3` with two connections in write-ahead
+log mode. It commits each ingestion batch in a transaction. The default
+batch has 100 rows. The output reader opens a separate read-only connection.
 
-Subject to dependency approval, use better-sqlite3 behind the run-store
-boundary, inside one dedicated Worker thread. It supports fast synchronous
-batched inserts and indexed scans without blocking the CLI event loop.
+<a id="proposed-modules"></a>
 
-- The main thread parses input and sends bounded batches to the worker.
-- The worker keeps one connection open for the entire run, enables WAL mode,
-  and owns every transaction.
-- Phase 1 uses a prepared-statement batch transaction, committed every 100
-  rows by default. It never opens a connection per batch.
-- Phases 2 and 3 use the same connection and explicit phase transactions.
-- The main thread receives progress, metrics, and fatal errors over messages;
-  it never holds the feed or a dedupe component in memory.
-
-This is a proposal, not an approved dependency addition. If native module
-deployment or the Worker model is unacceptable, implementation must stop for a
-new storage decision rather than silently substitute an untested async driver.
-
-## Proposed modules
+## Modules
 
 ### src/adapters/storage/export-run-store.js
 
-New persistence boundary. It owns a temporary SQLite database inside the run
-staging directory; scripts and core logic must not issue SQL directly.
+The [run store](src/adapters/storage/export-run-store.js) sends requests to
+the [worker](src/adapters/storage/export-run-store-worker.js). Each run has
+its own `run-store.sqlite`.
 
-Required operations:
-
-- open(options)
-- addRow({ row, sequence, memberships, dedupeKeys })
-- finalizeIngestion()
-- iterateRawSlice(sliceName)
-- iterateSelectedSlice(sliceName, options)
-- iterateDedupeDecisions(sliceName)
-- getSliceMetrics(sliceName)
-- getDedupeSummary(sliceName)
-- close()
-
-Required durable state:
-
-| Store | Purpose |
+| Tables | Contents |
 | --- | --- |
-| rows | Original row JSON, sequence, and fields required for ranking/output |
-| slice_memberships | Row-to-slice relationship and per-slice input sequence without duplicate row payloads |
-| dedupe_keys | Strong and fallback keys for every row and dedupe slice |
-| dedupe_edges | Key equivalence edges needed for transitive components |
-| dedupe_components | Final component ID per row and dedupe slice |
-| selected_rows | One winner per component, including group size and reason |
-| dedupe_decisions | Current decision-report fields for multi-row groups |
-| slice_metrics | Counts and distinct-value state for summaries |
+| `rows` | Source sequence, corrected row and optional employment snapshot |
+| `slice_memberships` | References to rows for raw output |
+| `dedupe_memberships`, `dedupe_keys` | Input order and keys for each deduplicated slice |
+| `dedupe_components`, `selected_rows`, `dedupe_decisions` | Group members, winners and decisions |
+| `slice_metrics`, `slice_company_values`, `slice_titles` | Counts and distinct values for summaries |
+| `run_metadata` | Run state, including the decision index format |
 
-Store unmodified JSON text initially. Compression is allowed only after parity
-tests prove it preserves every output value.
+<a id="srcadaptersexportsstream-json-arrayjs"></a>
 
-Required indexes include:
+### Record writers
 
-- unique rows(sequence);
-- slice_memberships(slice_name, membership_sequence);
-- dedupe_keys(slice_name, key, row_id);
-- dedupe_edges(slice_name, left_row_id, right_row_id);
-- selected_rows(slice_name, source_sequence); and
-- selected_rows(slice_name, top-sort fields) for deduped top.
+The [record writers](src/adapters/exports/stream-record-writers.js) stream
+CSV and JSON to temporary files and rename each completed file. This protects
+individual files. A complete set requires separate validation.
 
-Every member of a deduped slice receives a component ID, including an isolated
-row with no shared key. Isolated rows are represented as a singleton component;
-they do not require a dedupe edge or decision row.
+<a id="srcadaptersexportsstreaming-slice-exportjs"></a>
 
-### src/adapters/exports/stream-json-array.js
+### Slice definitions
 
-New writer only; do not alter the current writer before parity is proven. It
-accepts an Iterable or AsyncIterable and produces the existing JSON-array
-layout through a temporary file and atomic rename.
-
-It must:
-
-- Write opening bracket, line-oriented objects separated by commas, closing
-  bracket, and final newline.
-- Respect stream backpressure.
-- Delete its temporary file if the write fails.
-
-### src/adapters/exports/streaming-slice-export.js
-
-Owns the staged workflow. It receives paths and an explicit profile, not
-process arguments. The CLI remains a thin wrapper.
+The [slice definitions](src/adapters/exports/streaming-slice-definitions.js)
+supply membership and metric inputs. The
+[staging command](src/scripts/export-public-slices-streaming-stage-outputs.js)
+selects the files to write.
 
 ## Algorithm
 
 ### Phase 0: preflight and staging
 
-1. Validate the input exists, is readable, and follows the line-oriented
-   JSON-array contract.
-2. Create a unique directory under
-   data/jobs/public/.staging/export-slices-TIMESTAMP-PID.
-3. Write a run manifest with input path, size, modification time, profile,
-   start time, and code revision when available.
-4. Check an explicit disk budget before ingestion.
+The default input is `data/jobs/public/public-job-feed-latest.json`. The
+default staging root is `data/jobs/public/.staging`. Use `--input` and
+`--staging-root` for a local fixture.
 
-No published output is changed in this phase.
-
-The initial preflight estimate is:
-
-    requiredBytes =
-      inputBytes * 4.0 +
-      expectedPublishedOutputBytes * 2.0 +
-      5 GB safety reserve
-
-The 4.0 multiplier covers stored row JSON, SQLite indexes/working tables, and
-staged raw outputs. The 2.0 multiplier retains prior published outputs while
-the new version stages. The implementation must call filesystem free-space
-reporting at runtime, fail if free bytes are below requiredBytes, and record
-the estimate and observed peak disk use in the manifest. After the first two
-full staging runs, replace these conservative multipliers with measured bounds.
+The dry run requires free space of at least four times the input size plus
+5 GiB on the staging volume. This check occurs before it creates a run
+directory. It cannot guarantee enough space for all subsequent outputs.
+The new `manifest.json` starts with `Status` set to `RUNNING`. It records
+the input path, size and modification time, profile, batch size, start time
+and disk check.
 
 ### Phase 1: one streaming input pass
 
-For each row from iterateLargeJsonArrayFile(inputPath):
+1. The [strict reader](src/lib/files.js) checks UTF-8 and reads an array of
+   JSON objects. Empty arrays, compact arrays and multiline objects are valid.
+   For the canonical path it also checks the count against `TotalRows` in
+   `public-job-feed-latest-summary.json`.
+2. Assign `source_sequence` from 1 in input order. Prepare the corrected row
+   and any original employment snapshot.
+3. Compute metrics for all nine raw slices in both profiles. Save each row
+   once and record memberships and duplicate keys for the selected profile.
 
-1. Assign an increasing raw source sequence.
-2. Capture header order from the first row.
-3. Evaluate all slice predicates once.
-4. Update count metrics. Store distinct companies and titles in indexes, not
-   JavaScript Sets.
-5. Add memberships for profile-enabled raw outputs. Each membership receives a
-   membership sequence matching the current slice input order.
-6. Add memberships and the exact existing getDedupeKeys() results for every
-   deduped input slice.
+| Profile | Raw row outputs | Deduplicated row outputs |
+| --- | --- | --- |
+| `daily` | Top only | Deduplicated top only |
+| `full` | Firehose, writer focus, strong matches, likely US remote, remote writer focus, salary detected, review needed, top and demoted high scores | Firehose, writer focus, strong matches, remote writer focus and top |
 
-For all normal slices, membership sequence is raw source sequence. For the
-deduped-top input, it must instead follow the current sortTopRows() ordering
-of strong matches, with stable raw source sequence as the final tie-breaker.
-This ordering must be materialized before component winner selection.
-
-Use 100-row batch transactions by default. A full-feed measurement showed that
-5,000-row batches exceeded the 512 MB RSS target, while 100-row batches
-completed within it. Larger batches require a new full-run resource
-measurement before they may become the default.
+Both profiles produce slice summaries, deduplication summaries and decisions.
+For each slice, count distinct nonempty `CompanyKey` values across all
+batches. Only if there are no keys in that slice, count distinct nonempty
+`Company` values. Trim values and preserve case. Use the projected fields for
+the demoted high score summary.
 
 ### Phase 2: resolve components and winners
 
-For each deduped slice:
+1. Use source order within each filtered slice. For deduplicated top, first
+   apply the stable top sort to the strong matches.
+2. Use the [shared duplicate rules](src/adapters/exports/export-dedupe.js) to
+   link rows across keys. Resolve each connected group once, including groups
+   that span batches. Each isolated row forms its own group.
+3. Select one winner per group with `compareRows`. The first member in slice
+   order wins an exact tie. Save the group size and selection reason.
+4. Write decisions only for groups with multiple rows. The decision field
+   `DuplicateGroupKey` is the last member's zero-based position in the
+   filtered slice order. For example, if source rows 2 and 4 are the only
+   members of the slice and form one group, its decision key is 1.
 
-1. Resolve connected components across all keys.
-2. Rank every component using existing compareRows() rules, then ascending
-   membership sequence for that deduped slice when rows otherwise tie.
-3. Persist the winner, group size, existing selection reason, and decision
-   fields.
-4. Persist decisions only for groups with more than one row.
-
-Selecting once per key is incorrect. Different keys can bridge a transitive
-group and must result in a single winner.
-
-The first implementation should use a deterministic disk-backed union-find
-pass or an equivalently tested component algorithm. Recursive SQL CTEs may be
-evaluated only through adversarial fixtures with long chains and dense,
-multi-key groups; they are not assumed safe by default.
+After successful resolution the store records `decisionIndex` as `slice-v1`.
+The dry run sets `Status` to `PHASE_2_COMPLETE`, records the counts and
+resource measurements, and exits with `PublishedOutputsChanged` set to
+`false`.
 
 ### Phase 3: stream staged outputs
 
-1. Scan raw memberships in source order and write requested JSON/CSV slices.
-2. Scan selected rows for each deduped output and stream JSON/CSV.
-3. Apply the existing top-row comparator in the database for deduped top. Do
-   not perform a whole-feed sort in JavaScript.
-4. Create summary and decision reports from database aggregates using current
-   CSV formatting.
-5. Produce latest-copy outputs from the same selected-row scans.
+The staging command requires `PHASE_2_COMPLETE`. The reader checks for
+`rows.original_employment`, `slice_company_values.field` and the `slice-v1`
+decision index. These checks also apply to partial output requests. If a
+check fails, preserve the old run and start a new dry run.
+
+The command writes file pairs under `outputs/`, `outputs/slices/` and
+`outputs/slices/deduped/`. It sorts the top and demoted rows and collects
+decision rows in memory. It also writes the profile's latest copies.
+
+| Option | What the command writes |
+| --- | --- |
+| No output filter | All outputs for the profile and `outputs/output-manifest.json` |
+| `--dedupe-only` | Deduplicated outputs, their summary and decisions, and the output manifest |
+| `--raw-slice NAME` | One raw pair for `full`. Returns without writing an output manifest. |
+
+A `PHASE_3_STAGED` output manifest can therefore describe a partial set.
+Check the actual file inventory and the options used.
 
 ### Phase 4: validate and publish
 
-Before publication:
+The [test publisher](src/adapters/exports/atomic-publisher.js) checks that
+the required files exist and parses the required JSON. The
+[test command](src/scripts/export-public-slices-streaming-publish-test.js)
+requires the top and deduplicated top pairs plus the output manifest.
+It moves the output directory to a versioned test directory and replaces
+the `latest` symlink by rename. Use one local POSIX filesystem for both
+directories. Windows and network shares are outside this design.
 
-- Parse every staged JSON output.
-- Compare its row count with stored metrics.
-- Verify CSV header order and row counts.
-- Verify each dedupe summary: input equals output plus removed.
-- Verify the run manifest records completion.
-
-Publish only after all validation passes. Version 1 supports POSIX filesystems
-only (the local macOS volume and Linux CI); it relies on same-filesystem
-rename semantics. The staging and destination directories must share a volume.
-Use a versioned completed directory and a single atomic pointer or rename
-strategy proven on the target filesystem. Network shares and Windows are out
-of scope until separately tested. Keep the prior completed version until the
-new one verifies.
+Before any production switch, validate **every** expected file. Parse all
+JSON, verify CSV headers and row counts, compare with stored metrics, and
+check that each deduplicated input count equals output plus removed rows.
+Verify run completion and keep the prior version until the new set passes.
+The test publisher alone cannot establish these conditions.
 
 ## Failure policy
 
-- Parse error: report input line and row sequence; never publish.
-- Disk or database error: retain the incomplete staging directory and
-  manifest; never publish.
-- Interrupted before Phase 2 completes: mark the run incomplete; version 1
-  does not resume ingestion or component resolution.
-- Interrupted after Phase 2 commits: mark the manifest dedupe-ready. A later
-  explicit resume command may restart Phase 3 only after validating the input
-  fingerprint, store schema version, code version, and all component metrics.
-  It must discard partial staged output files before rewriting them.
-- Old staging cleanup is a separate, explicit maintenance operation.
+- Stop on parse, disk, database or staging failure. Preserve the run and its
+  diagnostics. A handled dry-run error can record `FAILED`. An interruption
+  can leave `RUNNING` or partial files.
+- Start a new dry run after failure. The manifest does not bind the input
+  content and code revision for a verified restart. Recomputing duplicates
+  cannot upgrade an older store.
+- A failure before the symlink changes must leave the previous link intact.
+  If a version directory already moved, inspect both paths before any retry.
+  Cleanup is a separate operation.
 
 ## Resource target
 
-JavaScript heap must be bounded by a row, a write batch, and driver buffers,
-not feed size. Target peak heap is below 512 MB for the current 3.6 GB feed.
-Record observed RSS, runtime, and temporary disk use in the run manifest.
+The peak heap target is below 512 MB for the original 3.6 GB reference feed.
+An earlier trial exceeded its RSS target with 5,000-row batches. Keep the
+100-row default until a new full run supports a change. Resident set size
+(RSS) includes memory outside the JavaScript heap.
 
-Temporary disk use will exceed final output size because rows, indexes, staged
-outputs, and prior outputs coexist. Measure it during a non-publishing full
-run before setting a hard disk budget.
+The dry-run manifest records start and completion times, final and maximum
+RSS, staging bytes at completion and available disk space. These measurements
+exclude the later staging command. They do not establish peak heap or peak
+disk use. Component arrays, maps, groups and sorts can grow with the data.
 
 ## Rollout
 
-1. Add parser and streaming JSON-writer fixture tests.
-2. Implement the run store and test transitive groups, ranking ties, empty
-   input, and decision rows.
-3. Add a new exporter option selecting the streaming implementation; preserve
-   the current implementation as default.
-4. Run both implementations on fixtures and compare CSV bytes, JSON rows,
-   summaries, and decisions.
-5. Run a full non-publishing staging export. Record resource use and output
-   comparisons.
-6. Exercise the explicit Phase 3 resume path after an injected interruption.
-7. After two successful full runs, make streaming the reversible default.
-8. Retain the all-array path for one release cycle before considering removal.
+Keep the current publisher as the default. Before any default change,
+complete two successful full runs without publication and test a Phase 3
+restart after an injected interruption. Both qualification and approval
+remain open. The current work does not promote the SQLite path.
+Keep the existing path for at least one release cycle after any approved
+switch and keep the switch reversible.
 
 ## Acceptance criteria
 
-- Full 3.6 GB input completes without a Node heap-size override.
-- An injected parse, disk, or process failure leaves published outputs intact.
-- An interrupted, dedupe-ready run can resume Phase 3 only after manifest and
-  input-fingerprint validation succeeds.
-- Fixture CSV output matches legacy bytes; JSON has the same ordered values.
-- Dedupe preserves transitive grouping and original per-slice tie selection.
-- Daily profile does not materialize full-slice output.
-- Manifest records input identity, output counts, runtime, peak memory, disk
-  use, and completion state.
-- Existing jobs:test-all and new streaming fixtures pass.
+Use the [publisher comparison fixtures](src/scripts/test-streaming-csv-parity.js)
+and the registered suite to check both profiles. Include empty input, missing
+and late fields, mixed company keys, transitive groups, ranking ties and
+filtered decision indexes.
 
-## Decisions required before implementation
+For production qualification, also require the following evidence.
 
-1. Approve better-sqlite3 and its dedicated Worker-thread execution model, or
-   approve a replacement design.
-2. Confirm temporary-disk budget and staging retention.
-3. Confirm whether CSV byte compatibility is mandatory for every output.
-4. Approve the tested output-promotion strategy.
+- A full feed completes without a heap override. Record input identity,
+  output counts, peak heap, RSS, elapsed time, peak temporary disk use and
+  completion in the manifest. Include all phases. Use the two full runs to
+  check the space estimate, including space for retained outputs.
+- All expected files pass the compatibility checks. Daily runs omit full
+  slice row files.
+- Injected parse, disk and process failures preserve previous outputs.
+- After an injected interruption, an explicit Phase 3 restart checks the
+  manifest, input fingerprint, store layout, code version and component
+  metrics before it replaces partial files. This test is still required.
+  The current commands do not provide this verified restart.
+
+<a id="decisions-required-before-implementation"></a>
+
+## Decisions required before production use
+
+Review the measured disk budget and retention period, the full comparison
+results, the restart policy and the tested promotion and rollback procedure.
+A successful dry run grants no approval to publish.

@@ -114,12 +114,12 @@ async function baseline(c, scratch, reader) {
     incomplete: prior.incomplete,
   };
 }
-async function reference(root, current, handoff, deliveryPin, expectedAudit) {
+async function reference(root, current, handoff, deliveryPin, expectedAudit, closed) {
   const dir = require('node:path').dirname(handoff);
   const { pin, topCsv, reviewCsv, reviewSha256 } = datedAudit(root, current, expectedAudit);
   const manifestSha256 = deliveryPin ? pinned(deliveryPin).manifestSha256 : hash(handoff + '/handoff.json');
   if (deliveryPin) {
-    const bound = checkedDelivery(dir, deliveryPin, current.id, manifestSha256);
+    const bound = checkedDelivery(dir, deliveryPin, current.id, manifestSha256, closed);
     assert.equal(handoff, dir + '/delivery');
     assert.deepEqual(bound.auditPin, pin);
   }
@@ -134,7 +134,7 @@ async function reference(root, current, handoff, deliveryPin, expectedAudit) {
   assert.equal(hash(handoff + '/consumer/' + upload), current.upload);
   assert.equal(pin.sha256, hash(handoff + '/private/url-check-summary.json'));
   assert.equal(hash(handoff + '/handoff.json'), manifestSha256);
-  if (deliveryPin) checkedDelivery(dir, deliveryPin, current.id, manifestSha256);
+  if (deliveryPin) checkedDelivery(dir, deliveryPin, current.id, manifestSha256, closed);
   return {
     handoff,
     manifestSha256,
@@ -181,21 +181,56 @@ async function preview(dir, site, prior, current) {
     comparison: sha(body),
   };
 }
-function checkCandidate(dir, saved, fresh, audit, archive) {
+// Recheck the artifact set from the verified, pinned manifest without reopening
+// the source database. Include directories so a late addition is detectable.
+function deliveryFiles(target, manifest) {
+  const files = [target, target + '/handoff.json'];
+  const groups = ['consumer', 'private', 'public'];
+  assert.deepEqual(fs.readdirSync(target).sort(), [...groups, 'handoff.json'].sort(), 'Unexpected handoff files');
+  for (const group of groups) {
+    const folder = target + '/' + group;
+    assert.equal(fs.realpathSync(folder), folder);
+    files.push(folder);
+    const entries = Object.keys(manifest.artifacts).filter(name => name.startsWith(group + '/')).sort();
+    assert.deepEqual(fs.readdirSync(folder).sort().map(name => group + '/' + name), entries, 'Unexpected handoff files');
+    for (const name of entries) {
+      const filename = target + '/' + name;
+      assert.equal(fs.realpathSync(filename), filename);
+      assert.equal(hash(filename), manifest.artifacts[name].sha256, 'Changed delivery artifact: ' + name);
+      files.push(filename);
+    }
+  }
+  return files;
+}
+function checkCandidate(dir, saved, fresh, audit, archive, { selection = false } = {}) {
   const { work } = saved;
   assert.equal(require('node:path').dirname(work), dir);
   assert.equal(fs.realpathSync(work), work);
-  assert.equal(hash(work + '/qa.json'), fresh.comparison);
-  for (const label of ['a', 'b'])
-    for (const [name, h] of Object.entries(fresh.website.receipts[0].hashes))
-      assert.equal(hash(work + '/preview-' + label + '/' + name), h);
+  const comparison = work + '/qa.json';
+  const files = [work, comparison];
+  assert.equal(hash(comparison), fresh.comparison);
+  for (const label of ['a', 'b']) {
+    const preview = work + '/preview-' + label;
+    files.push(preview);
+    for (const [name, h] of Object.entries(fresh.website.receipts[0].hashes)) {
+      const filename = preview + '/' + name;
+      assert.equal(hash(filename), h);
+      files.push(filename);
+    }
+  }
   const { current } = fresh;
   if (current.deliveryPin) {
     assert.equal(current.handoff, dir + '/delivery');
     const delivery = checkedDelivery(dir, current.deliveryPin, fresh.packageId, fresh.manifestSha256);
     assert.deepEqual(delivery.audit, audit);
+    if (selection) {
+      files.push(current.deliveryPin.reference, delivery.auditPin.reference, current.handoff,
+        ...deliveryFiles(fs.realpathSync(current.handoff), delivery.manifest));
+    }
   } else assert.deepEqual(get(current.handoff + '/private/url-check-summary.json').DailyPolicy, audit);
   assert.equal(audit.reviewSha256, fresh.current.reviewSha256);
   assert.deepEqual(saved, { ...fresh, work, audit, archive });
+  // Historical readiness may predate delivery pins. Only pinned deliveries can select a new view.
+  if (selection && current.deliveryPin) return files;
 }
 module.exports = { baseline, reference, preview, build, checkCandidate };

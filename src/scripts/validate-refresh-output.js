@@ -68,7 +68,7 @@ async function main() {
       combined: await fs.readFile(path.join(reports, "all-remote-daily-report.md"), "utf8").catch((error) => { if (error.code === "ENOENT") return ""; throw error; }),
     };
     if (process.argv.includes("--publication")) {
-      const { readJobCsv, jobKey } = require("../lib/us-remote-daily-report");
+      const { readJobCsv, readJobDetails, jobKey } = require("../lib/us-remote-daily-report");
       const { parseCsvRecords } = require("../lib/csv");
       const { packageEligibility } = require("../lib/public-package-eligibility");
       const { compareReportRows, renderJobs } = require("../lib/substack-full-report");
@@ -83,8 +83,11 @@ async function main() {
       const arrangements = ["remote", "hybrid", "onsite"].map(name => current.filter(row => String(row.RemoteStatus || "").toLowerCase() === name).length);
       const unknown = current.length - arrangements.reduce((sum, count) => sum + count, 0);
       const rows = (await readJobCsv(currentDir)).rows, previousRows = (await readJobCsv(previousDir)).rows;
-      const us = require("../lib/us-remote-daily-report").compareRows(rows, previousRows);
-      const international = require("../lib/international-remote-daily-report").compareRows(rows, previousRows);
+      // Match both regional writers and the combined report. They classify the public
+      // rows with the linked detail records from each corresponding snapshot.
+      const evidence = { details: await readJobDetails(currentDir), previousDetails: await readJobDetails(previousDir) };
+      const us = require("../lib/us-remote-daily-report").compareRows(rows, previousRows, evidence);
+      const international = require("../lib/international-remote-daily-report").compareRows(rows, previousRows, evidence);
       const remote = remoteSummary(us.current, international.current);
       const remoteAdded = new Set([...us.added, ...international.added].map(jobKey)).size;
       const date = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/Chicago" }).format(new Date(data.packageTime));

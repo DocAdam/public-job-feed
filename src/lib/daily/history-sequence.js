@@ -255,7 +255,7 @@ function accepted(ctx, operation, previous, parent) {
   checks.candidate(plan, audit);
   require('./admission').continuity(v, previous.continuity);
   const count = require('../csv').parseCsvRecords(fs.readFileSync(packages + '/' + csv, 'utf8')).rows.length;
-  same(String(audit.latest.good_postings), String(count));
+  require('./evidence').checkListingCount(audit.latest.good_postings, count);
   const current = { id, generation, database: j.newHash, validation, journal: digest(j),
     ids: stable.ids, upload: plan.upload, count, continuity: audit.continuity };
   const dated = require('./edition-paths').datedAudit(root, current);
@@ -284,7 +284,9 @@ function backup(ctx, operation, accepted, parent) {
   const proof = record(dir + '/history-backup-closure.json', pins.closure);
   assert(!status.SourceRunId && !status.RepairOfRunId && !status.RunType);
   checks.closure(plan, status, proof);
-  const b = require('./evidence').link(current, status);
+  const evidence = require('./evidence');
+  evidence.requireUnscopedClosure(proof);
+  const b = evidence.link(current, status);
   same([status.RunId, proof.history, proof.backup, proof.archive.folder, proof.after.journalHash],
     [run, 'PASS', 'PASS', b.folder, current.journal]);
   const g = proof.generation;
@@ -292,7 +294,8 @@ function backup(ctx, operation, accepted, parent) {
     [current.generation, current.database, manifestHash, current.validation]);
   if (parent) {
     same(result.archive, proof.archive.manifestHash);
-    same(record(ctx.jobs + '/history/daily-backup-state.json', proof.archive.stateHash).lastVerified, b);
+    const state = record(ctx.jobs + '/history/daily-backup-state.json', proof.archive.stateHash);
+    evidence.checkBackupState(state, b);
   } else {
     same([result.status, result.closure], [pins.status, pins.closure]);
   }
@@ -512,4 +515,4 @@ function backupSuccessor(root, review, source, recovery) {
   return { binding: b, result, expected, proof, status };
 }
 
-module.exports = { compareHistory, historyEvidence, backupSuccessor, releasedSuccessor };
+module.exports = { compareHistory, historyEvidence, backupSuccessor, releasedSuccessor, released };
